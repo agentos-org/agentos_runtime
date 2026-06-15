@@ -1,0 +1,31 @@
+import 'config/api_config.dart';
+
+/// AgentOS Runtime 配置
+class RuntimeConfig {
+  /// Gateway 端口
+  final int gatewayPort;
+
+  /// Gateway 是否对局域网开放（false 时仅监听 127.0.0.1）
+  final bool gatewayExposeLan;
+
+  /// 是否启动 embeddings 服务（null 时按运行档位决定：desktop 启动，embedded 不启动）
+  final bool? startEmbeddings;
+
+  /// 是否在启动时执行数据迁移
+  final bool runMigrations;
+
+  /// 是否在启动时清理孤儿进程
+  final bool cleanupOrphanedProcesses;
+
+  /// 是否在启动后执行模型自动运行
+  final bool autoRunModels;
+
+  const RuntimeConfig({
+    this.gatewayPort = ApiConfig.defaultPort,
+    this.gatewayExposeLan = true,
+    this.startEmbeddings,
+    this.runMigrations = true,
+    this.cleanupOrphanedProcesses = true,
+    this.autoRunModels = false,
+  });
+}

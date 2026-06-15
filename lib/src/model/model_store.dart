@@ -1,0 +1,724 @@
+import 'dart:async';
+
+import 'package:logging/logging.dart';
+
+import '../logging/app_logger.dart';
+import '../storage/hive_storage.dart';
+import '../storage/model_records.dart';
+import '../supervisor/services/llama_service.dart';
+import '../supervisor/services/tts_service.dart';
+import '../supervisor/services/whisper_service.dart';
+import 'model_repository.dart';
+
+/// 模型启动结果
+class ModelStartResult {
+  final bool success;
+  final String? error;
+  final int? port;
+
+  const ModelStartResult({required this.success, this.error, this.port});
+}
+
+/// 受管模型摘要（headless，无 UI 状态）
+///
+/// 由内置模型清单 + 本地下载状态 + 导入元数据 + 运行实例合成，
+/// 供嵌入式 AdminServer / 任何无 UI 宿主使用。
+class ManagedModelSummary {
+  final String id;
+  final String name;
+  final String displayName;
+  final String description;
+  final ModelTask task;
+  final String parameters;
+  final String quantization;
+  final double sizeGB;
+  final String? downloadUrl;
+  final bool isDownloaded;
+  final bool isImported;
+  final bool isRunning;
+  final double downloadProgress;
+  final DownloadState downloadState;
+  final String? localPath;
+  final int? contextSize;
+  final int? port;
+
+  const ManagedModelSummary({
+    required this.id,
+    required this.name,
+    required this.displayName,
+    required this.description,
+    required this.task,
+    required this.parameters,
+    required this.quantization,
+    required this.sizeGB,
+    this.downloadUrl,
+    this.isDownloaded = false,
+    this.isImported = false,
+    this.isRunning = false,
+    this.downloadProgress = 0.0,
+    this.downloadState = DownloadState.idle,
+    this.localPath,
+    this.contextSize,
+    this.port,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'displayName': displayName,
+        'description': description,
+        'task': task.name,
+        'parameters': parameters,
+        'quantization': quantization,
+        'sizeGB': sizeGB,
+        if (downloadUrl != null) 'downloadUrl': downloadUrl,
+        'isDownloaded': isDownloaded,
+        'isImported': isImported,
+        'isRunning': isRunning,
+        'downloadProgress': downloadProgress,
+        'downloadState': downloadState.name,
+        if (localPath != null) 'localPath': localPath,
+        if (contextSize != null) 'contextSize': contextSize,
+        if (port != null) 'port': port,
+      };
+}
+
+/// 模型下载进度事件
+class ModelDownloadEvent {
+  final String modelId;
+  final double progress;
+  final DownloadState state;
+  final String? statusMessage;
+
+  const ModelDownloadEvent({
+    required this.modelId,
+    required this.progress,
+    required this.state,
+    this.statusMessage,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'modelId': modelId,
+        'progress': progress,
+        'state': state.name,
+        if (statusMessage != null) 'status': statusMessage,
+      };
+}
+
+/// 模型业务门面（纯 Dart）
+///
+/// 原 agentos_desktop ModelManagerController 中与 UI 无关的业务能力下沉：
+/// - 本地模型：列表 / 下载 / 暂停 / 继续 / 取消 / 删除 / 启动 / 停止 / 自动运行
+/// - 远端模型：平台缓存 + 自定义 CRUD（Hive 持久化）
+/// - 设置：自动运行开关 / 上次运行模型列表
+///
+/// desktop 的 ModelManagerController 继续提供 UI 状态绑定，并在远端模型
+/// 变更时调用本类同步；embedding 的 AdminServer 直接调用本类。
+class ModelStore {
+  static final Logger _logger = AppLogger.modelManager;
+
+  ModelStore._();
+
+  static ModelStore? _instance;
+
+  static ModelStore get instance => _instance ??= ModelStore._();
+
+  final _remoteModelsChangedController = StreamController<void>.broadcast();
+  final _downloadEventsController =
+      StreamController<ModelDownloadEvent>.broadcast();
+
+  List<RemoteModelRecord> _platformRemoteModels = const [];
+  List<RemoteModelRecord> _customRemoteModels = const [];
+  bool _remoteLoaded = false;
+
+  /// 远端模型变更通知（GatewayHost 订阅以同步 kernel）
+  Stream<void> get remoteModelsChanged => _remoteModelsChangedController.stream;
+
+  /// 下载进度事件流（AdminServer SSE 使用）
+  Stream<ModelDownloadEvent> get downloadEvents =>
+      _downloadEventsController.stream;
+
+  // ===========================================================================
+  // 远端模型（平台 + 自定义）
+  // ===========================================================================
+
+  /// 平台远端模型（带 isDisabled 偏好）
+  List<RemoteModelRecord> get platformRemoteModels {
+    _ensureRemoteLoaded();
+    return _platformRemoteModels;
+  }
+
+  /// 自定义远端模型
+  List<RemoteModelRecord> get customRemoteModels {
+    _ensureRemoteLoaded();
+    return _customRemoteModels;
+  }
+
+  void _ensureRemoteLoaded() {
+    if (_remoteLoaded) return;
+    if (!HiveStorage.isInitialized) return;
+    reloadRemoteModelsFromStorage();
+  }
+
+  /// 从 Hive 重新加载远端模型（平台缓存 + 自定义）
+  void reloadRemoteModelsFromStorage() {
+    try {
+      _platformRemoteModels =
+          HiveStorage.remoteModelsCacheBox.values.toList(growable: false);
+      _customRemoteModels =
+          HiveStorage.customRemoteModelsBox.values.toList(growable: false);
+      _remoteLoaded = true;
+    } catch (e) {
+      _logger.warning('从存储加载远端模型失败: $e');
+    }
+  }
+
+  /// 由宿主同步平台远端模型（desktop 登录拉取后调用；登出传空列表）
+  ///
+  /// [persist] 为 true 时同时写入 Hive 缓存。
+  Future<void> setPlatformRemoteModels(
+    List<RemoteModelRecord> models, {
+    bool persist = true,
+  }) async {
+    _platformRemoteModels = List.unmodifiable(models);
+    _remoteLoaded = true;
+    if (persist && HiveStorage.isInitialized) {
+      try {
+        final box = HiveStorage.remoteModelsCacheBox;
+        await box.clear();
+        await box.putAll({for (final m in models) m.id: m});
+      } catch (e) {
+        _logger.warning('保存平台远端模型缓存失败: $e');
+      }
+    }
+    _notifyRemoteModelsChanged();
+  }
+
+  /// 清空平台远端模型内存列表（不删缓存，保留 isDisabled 偏好）
+  void clearPlatformRemoteModels() {
+    _platformRemoteModels = const [];
+    _remoteLoaded = true;
+    _notifyRemoteModelsChanged();
+  }
+
+  Future<void> _persistCustomRemoteModels() async {
+    if (!HiveStorage.isInitialized) return;
+    final box = HiveStorage.customRemoteModelsBox;
+    await box.clear();
+    await box.putAll({for (final m in _customRemoteModels) m.id: m});
+  }
+
+  /// 由宿主整体同步自定义远端模型（desktop 控制器变更后调用）
+  Future<void> setCustomRemoteModels(List<RemoteModelRecord> models) async {
+    _customRemoteModels = List.unmodifiable(models);
+    _remoteLoaded = true;
+    await _persistCustomRemoteModels();
+    _notifyRemoteModelsChanged();
+  }
+
+  /// 新增自定义远端模型
+  Future<void> addCustomRemoteModel(RemoteModelRecord model) async {
+    _ensureRemoteLoaded();
+    _customRemoteModels = [..._customRemoteModels, model];
+    await _persistCustomRemoteModels();
+    _notifyRemoteModelsChanged();
+  }
+
+  /// 更新自定义远端模型
+  Future<bool> updateCustomRemoteModel(
+      String id, RemoteModelRecord updated) async {
+    _ensureRemoteLoaded();
+    final list = [..._customRemoteModels];
+    final index = list.indexWhere((m) => m.id == id);
+    if (index == -1) return false;
+    list[index] = updated;
+    _customRemoteModels = list;
+    await _persistCustomRemoteModels();
+    _notifyRemoteModelsChanged();
+    return true;
+  }
+
+  /// 删除自定义远端模型
+  Future<bool> deleteCustomRemoteModel(String id) async {
+    _ensureRemoteLoaded();
+    final list = [..._customRemoteModels];
+    final index = list.indexWhere((m) => m.id == id);
+    if (index == -1) return false;
+    list.removeAt(index);
+    _customRemoteModels = list;
+    await _persistCustomRemoteModels();
+    _notifyRemoteModelsChanged();
+    return true;
+  }
+
+  /// 切换自定义远端模型禁用状态
+  Future<bool> toggleCustomRemoteModelDisabled(String id) async {
+    _ensureRemoteLoaded();
+    final list = [..._customRemoteModels];
+    final index = list.indexWhere((m) => m.id == id);
+    if (index == -1) return false;
+    final m = list[index];
+    list[index] = RemoteModelRecord(
+      id: m.id,
+      name: m.name,
+      alias: m.alias,
+      description: m.description,
+      task: m.task,
+      provider: m.provider,
+      inputModalities: m.inputModalities,
+      outputModalities: m.outputModalities,
+      capabilities: m.capabilities,
+      baseUrl: m.baseUrl,
+      apiKey: m.apiKey,
+      temperature: m.temperature,
+      contextSize: m.contextSize,
+      isDisabled: !m.isDisabled,
+    );
+    _customRemoteModels = list;
+    await _persistCustomRemoteModels();
+    _notifyRemoteModelsChanged();
+    return true;
+  }
+
+  void _notifyRemoteModelsChanged() {
+    if (!_remoteModelsChangedController.isClosed) {
+      _remoteModelsChangedController.add(null);
+    }
+  }
+
+  // ===========================================================================
+  // 本地模型：列表
+  // ===========================================================================
+
+  /// 列出所有受管模型（内置 + 导入），合成下载/运行状态
+  Future<List<ManagedModelSummary>> listModels() async {
+    final repo = ModelRepository.instance;
+    final sources = await repo.getAllSortedModels();
+    final localModels = await repo.getLocalModels();
+    final importedMeta = await repo.getImportedModelsMeta();
+    final ctxSizes = await repo.getAllModelContextSizes();
+    final activeDownloads = repo.getActiveDownloadTasks();
+
+    final runningIds = _collectRunningModelIds();
+    final portByModelId = _collectRunningPorts();
+
+    final result = <ManagedModelSummary>[];
+    final processedIds = <String>{};
+
+    for (final source in sources) {
+      final local =
+          localModels.where((l) => l.modelId == source.id).firstOrNull;
+      final download = activeDownloads[source.id];
+      processedIds.add(source.id);
+      result.add(ManagedModelSummary(
+        id: source.id,
+        name: source.name,
+        displayName: source.displayName,
+        description: source.description,
+        task: source.task,
+        parameters: source.parameters,
+        quantization: source.quantization,
+        sizeGB: source.sizeGB,
+        downloadUrl: source.downloadUrl,
+        isDownloaded: local != null,
+        isImported: false,
+        isRunning: runningIds.contains(source.id),
+        downloadProgress: local != null ? 1.0 : (download?.progress ?? 0.0),
+        downloadState: local != null
+            ? DownloadState.completed
+            : (download?.state ?? DownloadState.idle),
+        localPath: local?.filePath,
+        contextSize: ctxSizes[source.id] ?? source.contextSize,
+        port: portByModelId[source.id],
+      ));
+    }
+
+    // 导入的非内置模型
+    for (final local in localModels) {
+      if (processedIds.contains(local.modelId)) continue;
+      final meta = importedMeta[local.modelId];
+      result.add(ManagedModelSummary(
+        id: local.modelId,
+        name: local.fileName,
+        displayName: meta != null && meta.displayName.isNotEmpty
+            ? meta.displayName
+            : local.modelId,
+        description: meta?.description ?? 'imported local model',
+        task: meta?.task ?? ModelTask.chat,
+        parameters: '',
+        quantization: '',
+        sizeGB: local.sizeBytes / (1024 * 1024 * 1024),
+        isDownloaded: true,
+        isImported: true,
+        isRunning: runningIds.contains(local.modelId),
+        downloadProgress: 1.0,
+        downloadState: DownloadState.completed,
+        localPath: local.filePath,
+        contextSize: ctxSizes[local.modelId],
+        port: portByModelId[local.modelId],
+      ));
+    }
+
+    return result;
+  }
+
+  Set<String> _collectRunningModelIds() {
+    final ids = <String>{};
+    for (final instance in LlamaService.instance.runningInstances) {
+      final id = instance.currentModelId;
+      if (id != null) ids.add(id);
+    }
+    final whisperId = WhisperService.instance.runningModelId;
+    if (WhisperService.instance.isRunning && whisperId != null) {
+      ids.add(whisperId);
+    }
+    final ttsId = TtsService.instance.runningModelId;
+    if (TtsService.instance.isRunning && ttsId != null) {
+      ids.add(ttsId);
+    }
+    return ids;
+  }
+
+  Map<String, int> _collectRunningPorts() {
+    final ports = <String, int>{};
+    for (final instance in LlamaService.instance.runningInstances) {
+      final id = instance.currentModelId;
+      final port = instance.currentPort;
+      if (id != null && port > 0) ports[id] = port;
+    }
+    final whisperId = WhisperService.instance.runningModelId;
+    final whisperPort = WhisperService.instance.currentPort;
+    if (WhisperService.instance.isRunning &&
+        whisperId != null &&
+        whisperPort != null) {
+      ports[whisperId] = whisperPort;
+    }
+    final ttsId = TtsService.instance.runningModelId;
+    final ttsPort = TtsService.instance.currentPort;
+    if (TtsService.instance.isRunning && ttsId != null && ttsPort != null) {
+      ports[ttsId] = ttsPort;
+    }
+    return ports;
+  }
+
+  Future<ModelSource?> _findSource(String modelId) async {
+    final sources = await ModelRepository.instance.getAllSortedModels();
+    return sources.where((s) => s.id == modelId).firstOrNull;
+  }
+
+  // ===========================================================================
+  // 本地模型：下载
+  // ===========================================================================
+
+  /// 下载模型（断点续传由 repository 处理）；立即返回，进度走 [downloadEvents]
+  Future<bool> downloadModel(String modelId) async {
+    final source = await _findSource(modelId);
+    if (source == null || source.downloadUrl.isEmpty) {
+      _logger.warning('downloadModel: 未找到模型或无下载地址: $modelId');
+      return false;
+    }
+    final repo = ModelRepository.instance;
+
+    await repo.saveDownloadState(
+      modelId: modelId,
+      downloadUrl: source.downloadUrl,
+      progress: 0.0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      mmprojUrl: source.mmprojUrl,
+      modelSizeGB: source.sizeGB,
+      mmprojSizeGB: source.mmprojSizeGB,
+      vocoderUrl: source.vocoderUrl,
+      vocoderSizeGB: source.vocoderSizeGB,
+    );
+
+    double lastPersisted = 0.0;
+
+    // 不 await：下载在后台执行，调用方通过事件流跟踪
+    unawaited(repo
+        .downloadModel(
+      modelId: modelId,
+      downloadUrl: source.downloadUrl,
+      mmprojUrl: source.mmprojUrl,
+      modelSizeGB: source.sizeGB,
+      mmprojSizeGB: source.mmprojSizeGB,
+      vocoderUrl: source.vocoderUrl,
+      vocoderSizeGB: source.vocoderSizeGB,
+      onProgress: (progress) {
+        _emitDownloadEvent(modelId, progress, DownloadState.downloading);
+        if (progress - lastPersisted >= 0.05) {
+          lastPersisted = progress;
+          final task = repo.getDownloadTask(modelId);
+          repo.saveDownloadState(
+            modelId: modelId,
+            downloadUrl: source.downloadUrl,
+            progress: progress,
+            downloadedBytes: task?.downloadedBytes ?? 0,
+            totalBytes: task?.totalBytes ?? 0,
+            mmprojUrl: source.mmprojUrl,
+            modelSizeGB: source.sizeGB,
+            mmprojSizeGB: source.mmprojSizeGB,
+            vocoderUrl: source.vocoderUrl,
+            vocoderSizeGB: source.vocoderSizeGB,
+          );
+        }
+      },
+      onStatus: (status) {
+        _emitDownloadEvent(
+            modelId, -1, DownloadState.downloading, status);
+      },
+      onStateChanged: (state) {
+        _emitDownloadEvent(modelId, -1, state);
+      },
+    )
+        .then((result) async {
+      if (result.success) {
+        await repo.removeDownloadState(modelId);
+        final existing = await repo.getModelContextSize(modelId);
+        if (existing == null) {
+          await repo.setModelContextSize(modelId, source.contextSize);
+        }
+        _emitDownloadEvent(modelId, 1.0, DownloadState.completed);
+      } else if (result.cancelled) {
+        await repo.removeDownloadState(modelId);
+        _emitDownloadEvent(modelId, 0.0, DownloadState.idle);
+      } else {
+        _emitDownloadEvent(
+            modelId, 0.0, DownloadState.failed, result.error);
+      }
+    }));
+    return true;
+  }
+
+  /// 暂停下载
+  Future<void> pauseDownload(String modelId) async {
+    await ModelRepository.instance.pauseDownload(modelId);
+    _emitDownloadEvent(modelId, -1, DownloadState.paused);
+  }
+
+  /// 继续下载（无内存任务时重走 downloadModel 断点续传）
+  Future<bool> resumeDownload(String modelId) async {
+    final repo = ModelRepository.instance;
+    final task = repo.getDownloadTask(modelId);
+    if (task == null || !task.canResume) {
+      return downloadModel(modelId);
+    }
+    final source = await _findSource(modelId);
+    unawaited(repo
+        .resumeDownload(
+      modelId: modelId,
+      mmprojUrl: source?.mmprojUrl,
+      modelSizeGB: (source?.sizeGB ?? 0) > 0 ? source?.sizeGB : null,
+      mmprojSizeGB: source?.mmprojSizeGB,
+      vocoderUrl: source?.vocoderUrl,
+      vocoderSizeGB: source?.vocoderSizeGB,
+      onProgress: (progress) =>
+          _emitDownloadEvent(modelId, progress, DownloadState.downloading),
+      onStatus: (status) => _emitDownloadEvent(
+          modelId, -1, DownloadState.downloading, status),
+      onStateChanged: (state) => _emitDownloadEvent(modelId, -1, state),
+    )
+        .then((result) async {
+      if (result.success) {
+        await repo.removeDownloadState(modelId);
+        _emitDownloadEvent(modelId, 1.0, DownloadState.completed);
+      } else if (result.cancelled) {
+        await repo.removeDownloadState(modelId);
+        _emitDownloadEvent(modelId, 0.0, DownloadState.idle);
+      } else {
+        _emitDownloadEvent(
+            modelId, 0.0, DownloadState.failed, result.error);
+      }
+    }));
+    return true;
+  }
+
+  /// 取消下载
+  Future<void> cancelDownload(String modelId) async {
+    final repo = ModelRepository.instance;
+    await repo.cancelDownload(modelId);
+    await repo.removeDownloadState(modelId);
+    _emitDownloadEvent(modelId, 0.0, DownloadState.idle);
+  }
+
+  /// 删除模型
+  Future<void> deleteModel(String modelId) async {
+    final repo = ModelRepository.instance;
+    if (_collectRunningModelIds().contains(modelId)) {
+      await stopModel(modelId);
+    }
+    final source = await _findSource(modelId);
+    await repo.deleteModel(modelId, vocoderUrl: source?.vocoderUrl);
+    await repo.removeImportedModelMeta(modelId);
+    await repo.removeDownloadState(modelId);
+  }
+
+  void _emitDownloadEvent(String modelId, double progress, DownloadState state,
+      [String? status]) {
+    if (_downloadEventsController.isClosed) return;
+    _downloadEventsController.add(ModelDownloadEvent(
+      modelId: modelId,
+      progress: progress,
+      state: state,
+      statusMessage: status,
+    ));
+  }
+
+  // ===========================================================================
+  // 本地模型：启动 / 停止
+  // ===========================================================================
+
+  /// 启动模型（headless 版本的 ModelManagerController.startModel）
+  Future<ModelStartResult> startModel(String modelId) async {
+    final repo = ModelRepository.instance;
+    final localModels = await repo.getLocalModels();
+    final local = localModels.where((l) => l.modelId == modelId).firstOrNull;
+    if (local == null) {
+      return const ModelStartResult(success: false, error: 'model not downloaded');
+    }
+
+    final source = await _findSource(modelId);
+    final importedMeta = (await repo.getImportedModelsMeta())[modelId];
+    final task = source?.task ?? importedMeta?.task ?? ModelTask.chat;
+    final needsMmproj = source?.needsMmproj ??
+        (importedMeta?.mmprojPath?.isNotEmpty ?? false);
+    final needsVocoder = source?.needsVocoder ??
+        (importedMeta?.vocoderPath?.isNotEmpty ?? false);
+
+    if (task == ModelTask.asr && !needsMmproj) {
+      final result = await WhisperService.instance.startServer(
+        modelPath: local.filePath,
+        modelId: modelId,
+      );
+      if (result.success) await _recordLastRunModel(modelId);
+      return ModelStartResult(
+          success: result.success, error: result.error, port: result.port);
+    }
+
+    if (task == ModelTask.tts) {
+      String? vocoderPath;
+      if (needsVocoder) {
+        vocoderPath = importedMeta?.vocoderPath ??
+            await repo.getVocoderPath(modelId, vocoderUrl: source?.vocoderUrl);
+        if (vocoderPath == null) {
+          return const ModelStartResult(
+              success: false, error: 'vocoder file missing');
+        }
+      }
+      final result = await TtsService.instance.startServer(
+        modelPath: local.filePath,
+        modelId: modelId,
+        vocoderPath: vocoderPath,
+      );
+      if (result.success) await _recordLastRunModel(modelId);
+      return ModelStartResult(
+          success: result.success, error: result.error, port: result.port);
+    }
+
+    String? mmprojPath;
+    if (needsMmproj) {
+      mmprojPath =
+          importedMeta?.mmprojPath ?? await repo.getMmprojPath(modelId);
+      if (mmprojPath == null) {
+        return const ModelStartResult(
+            success: false, error: 'mmproj file missing');
+      }
+    }
+
+    final ctxSize = await repo.getModelContextSize(modelId) ??
+        source?.contextSize ??
+        4096;
+    final result = await LlamaService.instance.startServerForType(
+      modelType: task,
+      modelPath: local.filePath,
+      modelId: modelId,
+      modelAlias: source?.alias ?? modelId,
+      mmprojPath: mmprojPath,
+      contextSize: ctxSize,
+    );
+    if (result.success) await _recordLastRunModel(modelId);
+    return ModelStartResult(
+        success: result.success, error: result.error, port: result.port);
+  }
+
+  /// 停止模型
+  Future<void> stopModel(String modelId) async {
+    if (WhisperService.instance.isRunning &&
+        WhisperService.instance.runningModelId == modelId) {
+      await WhisperService.instance.stopServer();
+    } else if (TtsService.instance.isRunning &&
+        TtsService.instance.runningModelId == modelId) {
+      await TtsService.instance.stopServer();
+    } else {
+      await LlamaService.instance.stopServerByModelId(modelId);
+    }
+    await _removeLastRunModel(modelId);
+  }
+
+  // ===========================================================================
+  // 设置 / 自动运行
+  // ===========================================================================
+
+  bool get autoRunEnabled {
+    if (!HiveStorage.isInitialized) return true;
+    final v = HiveStorage.modelManagerSettingsBox.get('autoRunEnabled');
+    return v is bool ? v : true;
+  }
+
+  Future<void> setAutoRunEnabled(bool value) async {
+    if (!HiveStorage.isInitialized) return;
+    await HiveStorage.modelManagerSettingsBox.put('autoRunEnabled', value);
+    if (!value) {
+      await HiveStorage.modelManagerSettingsBox
+          .put('lastRunModelIds', <String>[]);
+    }
+  }
+
+  List<String> get lastRunModelIds {
+    if (!HiveStorage.isInitialized) return const [];
+    final v = HiveStorage.modelManagerSettingsBox.get('lastRunModelIds');
+    return v is List ? v.whereType<String>().toList() : const [];
+  }
+
+  Future<void> _recordLastRunModel(String modelId) async {
+    if (!autoRunEnabled || !HiveStorage.isInitialized) return;
+    final ids = lastRunModelIds;
+    if (!ids.contains(modelId)) {
+      await HiveStorage.modelManagerSettingsBox
+          .put('lastRunModelIds', [...ids, modelId]);
+    }
+  }
+
+  Future<void> _removeLastRunModel(String modelId) async {
+    if (!autoRunEnabled || !HiveStorage.isInitialized) return;
+    final ids = lastRunModelIds;
+    if (ids.contains(modelId)) {
+      await HiveStorage.modelManagerSettingsBox.put(
+          'lastRunModelIds', ids.where((id) => id != modelId).toList());
+    }
+  }
+
+  /// 冷启动自动运行（headless 版 performAutoRunOnStartup）
+  Future<void> performAutoRunOnStartup() async {
+    if (!autoRunEnabled) return;
+    final ids = lastRunModelIds;
+    if (ids.isEmpty) return;
+
+    _logger.info('ModelStore 自动运行: 准备启动 ${ids.length} 个模型');
+    final running = _collectRunningModelIds();
+    for (final modelId in List<String>.from(ids)) {
+      if (running.contains(modelId)) continue;
+      final result = await startModel(modelId);
+      if (!result.success) {
+        _logger.warning('ModelStore 自动运行: $modelId 启动失败: ${result.error}');
+      }
+    }
+    _logger.info('ModelStore 自动运行完成');
+  }
+
+  /// 释放资源
+  void dispose() {
+    _remoteModelsChangedController.close();
+    _downloadEventsController.close();
+  }
+}

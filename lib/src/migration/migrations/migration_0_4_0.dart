@@ -1,0 +1,570 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:hive/hive.dart';
+import 'package:logging/logging.dart';
+import 'package:path/path.dart' as path;
+
+import '../../model/model_repository.dart';
+import '../../storage/hive_storage.dart';
+import '../../storage/model_records.dart';
+import '../../logging/app_logger.dart';
+import '../migration.dart';
+
+/// 0.4.0：应用持久化数据 JSON → Hive 全面迁移 + ModelTask/ModelCapabilities schema 升级
+///
+/// 涉及的旧 JSON 文件：
+///
+/// 模型相关：
+///   1. `<modelsDir>/.imported_models.json`             → boxImportedModels
+///   2. `<modelsDir>/.models_context_size.json`         → boxModelContextSizes
+///   3. `~/.agentos/custom_remote_models.json`          → boxCustomRemoteModels
+///   4. `~/.agentos/remote_models_cache.json`           → boxRemoteModelsCache
+///
+/// 应用偏好 / 状态：
+///   5. `~/.agentos/model_manager_settings.json`        → boxModelManagerSettings
+///   6. `~/.agentos/process_registry.json`              → boxProcessRegistry
+///   7. `~/.agentos/opentool_builtin_state.json`        → boxOpentoolBuiltinState
+///   8. `~/.agentos/opentool_server_names.json`         → boxOpentoolServerNames
+///   9. `<appSupportDir>/dock_config.json`              → boxDockConfig
+///   10. `<appSupportDir>/system_prefs.json`            → boxSystemPrefs
+///   11. `<appSupportDir>/update_server_config.json`    → boxUpdateServerConfig
+///
+/// 迁移过程同时执行 schema 升级：
+///   * 旧字段 `type` → 新字段 `task`（含 imageTextToText / textGeneration / audioTextToText 等映射）
+///   * 旧字段 `capabilities.vision: true` → 新表达：把 [Modality.image] 注入 inputModalities
+///
+/// 由于自定义模型缓存目录的设置存放在 `~/.agentos/model_manager_settings.json` 中，
+/// 而该设置在 Bootstrap 阶段尚未由 ModelManagerController 加载，迁移会主动读取此
+/// 文件以正确扫描"用户实际使用的 modelsDir"。
+class Migration040 extends Migration {
+  static final Logger _logger = AppLogger.migration;
+
+  @override
+  String get version => '0.4.0';
+
+  @override
+  String get description => '应用持久化数据 JSON → Hive；ModelTask/Modality schema 升级';
+
+  @override
+  Future<void> migrate(String appSupportPath) async {
+    if (!HiveStorage.isInitialized) {
+      throw StateError('Migration040: HiveStorage 未初始化');
+    }
+
+    // 同时扫描默认目录和（如有配置的）自定义缓存目录
+    final modelsDirs = await _resolveModelsDirs(appSupportPath);
+
+    final movedFiles = <File>[];
+
+    for (final modelsDir in modelsDirs) {
+      final importedFile = File(path.join(modelsDir, '.imported_models.json'));
+      if (await importedFile.exists()) {
+        await _migrateImportedModels(importedFile);
+        movedFiles.add(importedFile);
+      }
+
+      final ctxFile = File(path.join(modelsDir, '.models_context_size.json'));
+      if (await ctxFile.exists()) {
+        await _migrateContextSizes(ctxFile);
+        movedFiles.add(ctxFile);
+      }
+    }
+
+    final agentosDir = _agentosDirInHome();
+    if (agentosDir != null) {
+      final customFile = File(path.join(agentosDir, 'custom_remote_models.json'));
+      if (await customFile.exists()) {
+        await _migrateRemoteList(
+          file: customFile,
+          box: HiveStorage.customRemoteModelsBox,
+        );
+        movedFiles.add(customFile);
+      }
+
+      final cacheFile = File(path.join(agentosDir, 'remote_models_cache.json'));
+      if (await cacheFile.exists()) {
+        await _migrateRemoteList(
+          file: cacheFile,
+          box: HiveStorage.remoteModelsCacheBox,
+        );
+        movedFiles.add(cacheFile);
+      }
+
+      // 应用偏好 / 状态类配置（位于 ~/.agentos 下）
+      final mmSettingsFile =
+          File(path.join(agentosDir, 'model_manager_settings.json'));
+      if (await mmSettingsFile.exists()) {
+        await _migrateModelManagerSettings(mmSettingsFile);
+        movedFiles.add(mmSettingsFile);
+      }
+
+      final processRegistryFile =
+          File(path.join(agentosDir, 'process_registry.json'));
+      if (await processRegistryFile.exists()) {
+        await _migrateProcessRegistry(processRegistryFile);
+        movedFiles.add(processRegistryFile);
+      }
+
+      final builtinStateFile =
+          File(path.join(agentosDir, 'opentool_builtin_state.json'));
+      if (await builtinStateFile.exists()) {
+        await _migrateOpentoolBuiltinState(builtinStateFile);
+        movedFiles.add(builtinStateFile);
+      }
+
+      final serverNamesFile =
+          File(path.join(agentosDir, 'opentool_server_names.json'));
+      if (await serverNamesFile.exists()) {
+        await _migrateOpentoolServerNames(serverNamesFile);
+        movedFiles.add(serverNamesFile);
+      }
+    }
+
+    // 位于 <appSupportDir> 下的配置
+    final dockConfigFile = File(path.join(appSupportPath, 'dock_config.json'));
+    if (await dockConfigFile.exists()) {
+      await _migrateDockConfig(dockConfigFile);
+      movedFiles.add(dockConfigFile);
+    }
+
+    final systemPrefsFile = File(path.join(appSupportPath, 'system_prefs.json'));
+    if (await systemPrefsFile.exists()) {
+      await _migrateSystemPrefs(systemPrefsFile);
+      movedFiles.add(systemPrefsFile);
+    }
+
+    final updateConfigFile =
+        File(path.join(appSupportPath, 'update_server_config.json'));
+    if (await updateConfigFile.exists()) {
+      await _migrateUpdateServerConfig(updateConfigFile);
+      movedFiles.add(updateConfigFile);
+    }
+
+    // 写入 Hive 全部成功后再删除源文件
+    for (final file in movedFiles) {
+      try {
+        await file.delete();
+        _logger.info('已删除旧 JSON: ${file.path}');
+      } catch (e) {
+        _logger.warning('删除旧 JSON 失败（可忽略）: ${file.path} - $e');
+      }
+    }
+  }
+
+  // ===========================================================================
+  // 各文件迁移逻辑
+  // ===========================================================================
+
+  Future<void> _migrateImportedModels(File file) async {
+    final raw = await _readJsonObject(file);
+    if (raw == null) return;
+
+    final box = HiveStorage.importedModelsBox;
+    final entries = <String, ImportedModelRecord>{};
+
+    raw.forEach((modelId, value) {
+      if (value is! Map) return;
+      final m = Map<String, dynamic>.from(value);
+      final taskStr = (m['task'] ?? m['type']) as String?;
+      final task = _coerceTask(taskStr);
+      final filePath = m['filePath'] as String?;
+      final sizeBytes = m['sizeBytes'];
+      final importedAt = m['importedAt'] as String?;
+
+      if (filePath == null || filePath.isEmpty) {
+        _logger.warning('跳过空路径的导入模型: $modelId');
+        return;
+      }
+
+      entries[modelId] = ImportedModelRecord(
+        modelId: modelId,
+        task: task,
+        filePath: filePath,
+        sizeBytes: sizeBytes is int
+            ? sizeBytes
+            : int.tryParse('${sizeBytes ?? 0}') ?? 0,
+        importedAt: importedAt,
+      );
+    });
+
+    await box.putAll(entries);
+    _logger.info('已迁移 imported_models: ${entries.length} 条 (来源: ${file.path})');
+  }
+
+  Future<void> _migrateContextSizes(File file) async {
+    final raw = await _readJsonObject(file);
+    if (raw == null) return;
+
+    final box = HiveStorage.modelContextSizesBox;
+    final entries = <String, int>{};
+
+    raw.forEach((modelId, value) {
+      final ctx = value is int ? value : int.tryParse('$value');
+      if (ctx == null || ctx <= 0) return;
+      entries[modelId] = ctx;
+    });
+
+    await box.putAll(entries);
+    _logger.info('已迁移 model_context_sizes: ${entries.length} 条 (来源: ${file.path})');
+  }
+
+  Future<void> _migrateRemoteList({
+    required File file,
+    required Box<RemoteModelRecord> box,
+  }) async {
+    final content = await file.readAsString();
+    if (content.isEmpty) return;
+
+    final decoded = jsonDecode(content);
+    if (decoded is! List) {
+      _logger.warning('跳过非数组结构的远端模型文件: ${file.path}');
+      return;
+    }
+
+    final records = <String, RemoteModelRecord>{};
+    for (final raw in decoded) {
+      if (raw is! Map) continue;
+      final m = Map<String, dynamic>.from(raw);
+      final record = _remoteRecordFromLegacyJson(m);
+      if (record == null) continue;
+      records[record.id] = record;
+    }
+
+    await box.putAll(records);
+    _logger.info('已迁移 ${file.path}: ${records.length} 条远端模型');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 应用偏好 / 状态类配置迁移
+  // ---------------------------------------------------------------------------
+
+  Future<void> _migrateModelManagerSettings(File file) async {
+    final raw = await _readJsonObject(file);
+    if (raw == null) return;
+
+    final box = HiveStorage.modelManagerSettingsBox;
+    final entries = <String, dynamic>{};
+
+    if (raw['autoRunEnabled'] is bool) {
+      entries['autoRunEnabled'] = raw['autoRunEnabled'];
+    }
+    if (raw['lastRunModelIds'] is List) {
+      entries['lastRunModelIds'] =
+          (raw['lastRunModelIds'] as List).whereType<String>().toList();
+    }
+    if (raw['kernelMode'] is String) {
+      entries['kernelMode'] = raw['kernelMode'];
+    }
+    if (raw['customCacheDirEnabled'] is bool) {
+      entries['customCacheDirEnabled'] = raw['customCacheDirEnabled'];
+    }
+    if (raw['customCacheDir'] is String) {
+      entries['customCacheDir'] = raw['customCacheDir'];
+    }
+
+    if (entries.isNotEmpty) {
+      await box.putAll(entries);
+    }
+    _logger.info('已迁移 model_manager_settings: ${entries.length} 个字段');
+  }
+
+  Future<void> _migrateProcessRegistry(File file) async {
+    final content = await file.readAsString();
+    if (content.isEmpty) return;
+
+    final dynamic decoded;
+    try {
+      decoded = jsonDecode(content);
+    } catch (e) {
+      _logger.warning('process_registry.json 解析失败（已跳过）: $e');
+      return;
+    }
+    if (decoded is! List) {
+      _logger.warning('process_registry.json 非数组结构（已跳过）: ${file.path}');
+      return;
+    }
+
+    final box = HiveStorage.processRegistryBox;
+    final entries = <String, String>{};
+    for (final raw in decoded) {
+      if (raw is! Map) continue;
+      final pid = raw['pid'];
+      if (pid is! int) continue;
+      entries[pid.toString()] = jsonEncode(Map<String, dynamic>.from(raw));
+    }
+
+    if (entries.isNotEmpty) {
+      await box.putAll(entries);
+    }
+    _logger.info('已迁移 process_registry: ${entries.length} 条进程记录');
+  }
+
+  Future<void> _migrateOpentoolBuiltinState(File file) async {
+    final raw = await _readJsonObject(file);
+    if (raw == null) return;
+
+    final box = HiveStorage.opentoolBuiltinStateBox;
+    final entries = <String, dynamic>{};
+
+    final manifestVersion = raw['manifestVersion'] ?? raw['version'];
+    if (manifestVersion is int) {
+      entries['__manifestVersion'] = manifestVersion;
+    }
+
+    final servers = raw['servers'];
+    if (servers is Map) {
+      servers.forEach((k, v) {
+        if (k is String && v is Map) {
+          entries[k] = jsonEncode(Map<String, dynamic>.from(v));
+        }
+      });
+    }
+
+    if (entries.isNotEmpty) {
+      await box.putAll(entries);
+    }
+    _logger.info('已迁移 opentool_builtin_state: ${entries.length - (entries.containsKey('__manifestVersion') ? 1 : 0)} 个 server 记录');
+  }
+
+  Future<void> _migrateOpentoolServerNames(File file) async {
+    final raw = await _readJsonObject(file);
+    if (raw == null) return;
+
+    final box = HiveStorage.opentoolServerNamesBox;
+    final entries = <String, String>{};
+    raw.forEach((k, v) {
+      if (v is String) entries[k] = v;
+    });
+
+    if (entries.isNotEmpty) {
+      await box.putAll(entries);
+    }
+    _logger.info('已迁移 opentool_server_names: ${entries.length} 条');
+  }
+
+  Future<void> _migrateDockConfig(File file) async {
+    final raw = await _readJsonObject(file);
+    if (raw == null) return;
+
+    final box = HiveStorage.dockConfigBox;
+    final entries = <String, dynamic>{};
+
+    for (final key in const [
+      'systemAppOrder',
+      'externalAppOrder',
+      'hiddenDockApps',
+    ]) {
+      final value = raw[key];
+      if (value is List) {
+        entries[key] = value.whereType<String>().toList();
+      }
+    }
+
+    if (entries.isNotEmpty) {
+      await box.putAll(entries);
+    }
+    _logger.info('已迁移 dock_config: ${entries.length} 个键');
+  }
+
+  Future<void> _migrateSystemPrefs(File file) async {
+    final raw = await _readJsonObject(file);
+    if (raw == null) return;
+
+    final box = HiveStorage.systemPrefsBox;
+    final entries = <String, dynamic>{};
+
+    final theme = raw['theme'];
+    if (theme is Map && theme['mode'] is String) {
+      entries['theme.mode'] = theme['mode'];
+    }
+
+    final wallpaper = raw['wallpaper'];
+    if (wallpaper is Map) {
+      if (wallpaper['type'] is String) {
+        entries['wallpaper.type'] = wallpaper['type'];
+      }
+      if (wallpaper['current'] is String) {
+        entries['wallpaper.current'] = wallpaper['current'];
+      }
+      if (wallpaper['locals'] is List) {
+        entries['wallpaper.locals'] =
+            (wallpaper['locals'] as List).whereType<String>().toList();
+      }
+    }
+
+    if (raw['locale'] is String) {
+      entries['locale'] = raw['locale'];
+    }
+
+    // 其余顶层布尔键（兼容 SystemPrefsService.setBool(key, value)）
+    raw.forEach((k, v) {
+      if (k == 'theme' || k == 'wallpaper' || k == 'locale' || k == 'version') {
+        return;
+      }
+      if (v is bool) entries[k] = v;
+    });
+
+    if (entries.isNotEmpty) {
+      await box.putAll(entries);
+    }
+    _logger.info('已迁移 system_prefs: ${entries.length} 个键');
+  }
+
+  Future<void> _migrateUpdateServerConfig(File file) async {
+    final raw = await _readJsonObject(file);
+    if (raw == null) return;
+
+    final box = HiveStorage.updateServerConfigBox;
+    final entries = <String, dynamic>{};
+
+    if (raw['useCustomServer'] is bool) {
+      entries['useCustomServer'] = raw['useCustomServer'];
+    }
+    if (raw['customServerAddress'] is String) {
+      entries['customServerAddress'] = raw['customServerAddress'];
+    }
+
+    if (entries.isNotEmpty) {
+      await box.putAll(entries);
+    }
+    _logger.info('已迁移 update_server_config: ${entries.length} 个键');
+  }
+
+  // ===========================================================================
+  // schema 升级辅助
+  // ===========================================================================
+
+  /// 把单个旧版远端模型 JSON 升级为 [RemoteModelRecord]
+  ///
+  /// - `type` 字段（旧）→ `task`
+  /// - `capabilities.vision == true` → 把 image 注入 input modalities
+  RemoteModelRecord? _remoteRecordFromLegacyJson(Map<String, dynamic> m) {
+    final id = m['id'] as String?;
+    if (id == null || id.isEmpty) return null;
+
+    final taskStr = (m['task'] ?? m['type']) as String?;
+    final task = _coerceTask(taskStr);
+
+    final inputs = _parseModalities(m['input'] as List<dynamic>?);
+    final outputs = _parseModalities(m['output'] as List<dynamic>?);
+
+    final capabilitiesJson = m['capabilities'] as Map<String, dynamic>?;
+    final legacyVision = ModelCapabilities.readLegacyVision(capabilitiesJson);
+    final mergedInputs = legacyVision && !inputs.contains(Modality.image)
+        ? [...inputs, Modality.image]
+        : inputs;
+
+    return RemoteModelRecord(
+      id: id,
+      name: (m['name'] as String?) ?? id,
+      alias: (m['alias'] as String?) ?? '',
+      description: (m['description'] as String?) ?? '',
+      task: task,
+      provider: (m['provider'] as String?) ?? 'remote',
+      inputModalities: mergedInputs,
+      outputModalities: outputs,
+      capabilities: ModelCapabilities.fromJson(capabilitiesJson),
+      baseUrl: m['baseUrl'] as String?,
+      apiKey: m['apiKey'] as String?,
+      temperature: (m['temperature'] as num?)?.toDouble(),
+      contextSize: m['contextWindowSize'] as int? ?? m['maxTokens'] as int?,
+      isDisabled: m['isDisabled'] as bool? ?? false,
+    );
+  }
+
+  ModelTask _coerceTask(String? raw) {
+    if (raw == null) return ModelTask.chat;
+    for (final t in ModelTask.values) {
+      if (t.name == raw) return t;
+    }
+    switch (raw) {
+      case 'textGeneration':
+      case 'imageTextToText':
+      case 'completion':
+      case 'image_understanding':
+      case 'image_generation':
+      case 'video_generation':
+        return ModelTask.chat;
+      case 'embedding':
+      case 'rerank':
+        return ModelTask.embedding;
+      case 'audioTextToText':
+      case 'asr':
+        return ModelTask.asr;
+      case 'textToSpeech':
+      case 'tts':
+        return ModelTask.tts;
+      default:
+        return ModelTask.chat;
+    }
+  }
+
+  List<Modality> _parseModalities(List<dynamic>? list) {
+    if (list == null || list.isEmpty) return const [Modality.text];
+    final out = <Modality>[];
+    for (final raw in list) {
+      final m = Modality.fromString(raw as String?);
+      if (m != null) out.add(m);
+    }
+    return out.isEmpty ? const [Modality.text] : out;
+  }
+
+  // ===========================================================================
+  // I/O 工具
+  // ===========================================================================
+
+  Future<Map<String, dynamic>?> _readJsonObject(File file) async {
+    try {
+      final content = await file.readAsString();
+      if (content.isEmpty) return null;
+      final decoded = jsonDecode(content);
+      if (decoded is! Map) {
+        _logger.warning('跳过非对象结构的 JSON 文件: ${file.path}');
+        return null;
+      }
+      return Map<String, dynamic>.from(decoded);
+    } catch (e) {
+      _logger.warning('读取 JSON 失败，跳过: ${file.path} ($e)');
+      return null;
+    }
+  }
+
+  /// 解析迁移期间需要扫描的模型目录
+  ///
+  /// 默认目录是 `<appSupportDir>/models/`；同时如果用户曾启用过自定义缓存目录，
+  /// 也会把它加入扫描列表，防止旧 JSON 被遗漏。
+  Future<List<String>> _resolveModelsDirs(String appSupportPath) async {
+    final dirs = <String>{path.join(appSupportPath, 'models')};
+
+    final agentosDir = _agentosDirInHome();
+    if (agentosDir != null) {
+      final settingsFile = File(path.join(agentosDir, 'model_manager_settings.json'));
+      if (await settingsFile.exists()) {
+        try {
+          final raw = jsonDecode(await settingsFile.readAsString());
+          if (raw is Map) {
+            final enabled = raw['customCacheDirEnabled'] == true;
+            final custom = (raw['customCacheDir'] as String?)?.trim() ?? '';
+            if (enabled && custom.isNotEmpty) {
+              dirs.add(custom);
+            }
+          }
+        } catch (e) {
+          _logger.warning('解析 model_manager_settings.json 失败（忽略）: $e');
+        }
+      }
+    }
+
+    return dirs.where((d) => Directory(d).existsSync()).toList();
+  }
+
+  /// `~/.agentos/`（旧版用户配置目录）；环境变量缺失时返回 null。
+  String? _agentosDirInHome() {
+    final home = Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        '';
+    if (home.isEmpty) return null;
+    return path.join(home, '.agentos');
+  }
+}

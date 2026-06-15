@@ -1,0 +1,488 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:logging/logging.dart';
+import 'package:shelf/shelf_io.dart' as shelf_io;
+
+import 'package:agentos_api/agentos_api.dart';
+import 'package:agentos_kernel/agentos_kernel.dart';
+import 'package:liteagent_sdk_dart/liteagent_sdk_dart.dart';
+
+import '../apps/app_catalog_provider.dart';
+import '../locator/runtime_service_locator.dart';
+import '../logging/app_logger.dart';
+import '../model/model_store.dart';
+
+/// Gateway 服务器状态
+enum GatewayServerState {
+  stopped,
+  starting,
+  running,
+  error,
+}
+
+/// Gateway 服务器状态信息
+class GatewayServerStatus {
+  final GatewayServerState state;
+  final String message;
+  final int? port;
+
+  const GatewayServerStatus({
+    required this.state,
+    required this.message,
+    this.port,
+  });
+}
+
+/// AgentOS API Gateway 宿主
+///
+/// 原 agentos_desktop 的 AgentOSGatewayService 下沉实现：
+/// - 统一的 HTTP 服务器管理（in-process shelf server）
+/// - KernelBootstrap 引导与运行时配置
+/// - 服务状态 / 应用列表 / 远端模型变更向 kernel 的同步
+///
+/// 与桌面版差异：
+/// - 应用列表来自 [AppCatalogProvider]（不再直接依赖 Bundled/Installed services）
+/// - 端口占用不再弹 UI，对外只返回 false，由宿主决定提示方式
+class GatewayHost {
+  static final Logger _logger = AppLogger.gateway;
+
+  GatewayHost._();
+
+  static GatewayHost? _instance;
+
+  /// 获取单例实例
+  static GatewayHost get instance => _instance ??= GatewayHost._();
+
+  /// HTTP 服务器
+  HttpServer? _server;
+
+  /// 服务定位器
+  late final RuntimeServiceLocator _serviceLocator;
+  late final Future<KernelBootstrapResult> _bootstrapFuture;
+
+  /// 内核引导结果（start() 后可用）
+  KernelBootstrapResult? _bootstrapResult;
+
+  /// 当前端口
+  int _port = ApiConfig.defaultPort;
+
+  /// 监听地址（默认全网卡，宿主可在 initialize 时改为 loopback）
+  InternetAddress _bindAddress = InternetAddress.anyIPv4;
+
+  bool _isInitialized = false;
+  bool _isRunning = false;
+
+  final _statusController = StreamController<GatewayServerStatus>.broadcast();
+
+  /// App 列表变更订阅
+  StreamSubscription? _appCatalogSub;
+
+  /// 远端模型变更订阅
+  StreamSubscription? _remoteModelsSub;
+
+  /// 统一服务状态变更订阅
+  StreamSubscription? _serviceStatusSub;
+
+  /// 是否已初始化
+  bool get isInitialized => _isInitialized;
+
+  /// 是否正在运行
+  bool get isRunning => _isRunning;
+
+  /// 当前端口
+  int get currentPort => _port;
+
+  /// API 基础地址
+  String get baseUrl => ApiConfig.getBaseUrl(_port);
+
+  /// 服务状态流
+  Stream<GatewayServerStatus> get statusStream => _statusController.stream;
+
+  /// Kernel 数据存储根目录（绝对路径）
+  String? _dataPath;
+
+  /// 应用目录提供方
+  AppCatalogProvider _appCatalog = const EmptyAppCatalog();
+
+  /// 初始化网关服务
+  ///
+  /// 配置服务定位器和端口，但不启动服务器。
+  /// [dataPath] 用于指定 Kernel Hive/SQLite 的绝对存储目录，
+  /// 避免 Release 模式下因 CWD 不可写导致 Gateway 启动失败。
+  /// [appCatalog] 应用目录提供方（desktop 注入第三方应用，embedding 留空）。
+  /// [exposeLan] 是否对局域网开放（false 时仅监听 127.0.0.1）。
+  void initialize({
+    int? port,
+    String? dataPath,
+    AppCatalogProvider? appCatalog,
+    bool exposeLan = true,
+  }) {
+    if (_isInitialized) {
+      return;
+    }
+
+    _appCatalog = appCatalog ?? const EmptyAppCatalog();
+    _serviceLocator = RuntimeServiceLocator(appCatalog: _appCatalog);
+    _port = port ?? ApiConfig.defaultPort;
+    _dataPath = dataPath;
+    _bindAddress =
+        exposeLan ? InternetAddress.anyIPv4 : InternetAddress.loopbackIPv4;
+
+    final runtimeConfig = _buildRuntimeConfig();
+    _bootstrapFuture = KernelBootstrap.createKernel(
+      _serviceLocator,
+      runtime: runtimeConfig,
+    );
+    _isInitialized = true;
+    _logger.info('网关服务初始化完成 (dataPath: ${_dataPath ?? "default"})');
+  }
+
+  /// 构造 Kernel 运行时配置，使用绝对路径
+  KernelRuntimeConfig _buildRuntimeConfig() {
+    final basePath = _dataPath;
+    if (basePath == null) {
+      return const KernelRuntimeConfig();
+    }
+    final dbRoot = '$basePath/.hive';
+    return KernelRuntimeConfig(
+      memoryDbPath: '$dbRoot/kernel_memory.sqlite',
+      preferenceDbPath: '$dbRoot/kernel_preference.sqlite',
+      modelProfilerDbPath: '$dbRoot/kernel_model_profiles.sqlite',
+      cronDbPath: '$dbRoot/kernel_cron.sqlite',
+    );
+  }
+
+  /// 启动网关服务器
+  Future<bool> start() async {
+    _ensureInitialized();
+
+    if (_isRunning) {
+      return true;
+    }
+
+    _statusController.add(const GatewayServerStatus(
+      state: GatewayServerState.starting,
+      message: 'starting API Gateway...',
+    ));
+
+    try {
+      // 启动前先清理端口占用（处理旧实例隐藏在后台的情况）
+      await _killProcessUsingPort(_port);
+      await Future.delayed(const Duration(milliseconds: 300));
+
+      // 检查端口是否可用（含二次重试）
+      final portAvailable = await _checkPortAvailable(_port);
+      if (!portAvailable) {
+        _statusController.add(GatewayServerStatus(
+          state: GatewayServerState.error,
+          message: 'port $_port already in use',
+        ));
+        return false;
+      }
+
+      final bootstrapResult = await _bootstrapFuture;
+      _bootstrapResult = bootstrapResult;
+      final kernelFuture = Future.value(bootstrapResult.kernelService);
+      final liteAgentSdk = bootstrapResult.liteAgentSdk;
+
+      // 创建请求处理器
+      final handler = createGatewayHandler(
+        serviceLocator: _serviceLocator,
+        kernelFuture: kernelFuture,
+        liteAgentSdk: liteAgentSdk,
+        enableLogging: true,
+        enableCors: true,
+        gatewayPort: _port,
+      );
+
+      // 启动服务器
+      _server = await shelf_io.serve(
+        handler,
+        _bindAddress,
+        _port,
+      );
+
+      _isRunning = true;
+
+      // 订阅 app 列表变更，实时更新 kernel
+      _subscribeAppChanges(bootstrapResult);
+      _logger.info('Gateway start: app change subscriptions installed');
+
+      // 订阅远端模型变更（ModelStore），同步模型配置到 kernel
+      _subscribeRemoteModelChanges(bootstrapResult);
+
+      // 订阅外部服务状态变更，动态同步配置到 kernel
+      _subscribeServiceStatusChanges(bootstrapResult);
+      _logger.info('Gateway start: service status subscription installed');
+
+      try {
+        await _syncAppPresetsToKernel(bootstrapResult, source: '启动初始化');
+        _logger.info('Gateway start: app presets sync completed');
+      } catch (e) {
+        _logger.warning(
+          'Gateway start: initial app presets sync failed, continuing startup: $e',
+        );
+      }
+
+      _statusController.add(GatewayServerStatus(
+        state: GatewayServerState.running,
+        message: 'API Gateway started',
+        port: _port,
+      ));
+
+      _logger.info('API Gateway 已启动，端口: $_port');
+      return true;
+    } catch (e) {
+      _statusController.add(GatewayServerStatus(
+        state: GatewayServerState.error,
+        message: 'start failed: $e',
+      ));
+      _logger.severe('API Gateway 启动失败: $e');
+      return false;
+    }
+  }
+
+  /// 停止网关服务器
+  Future<void> stop() async {
+    _cancelAppSubscriptions();
+    _cancelServiceSubscriptions();
+
+    if (_server != null) {
+      await _server!.close(force: true);
+      _server = null;
+    }
+
+    _bootstrapResult = null;
+    _isRunning = false;
+
+    _statusController.add(const GatewayServerStatus(
+      state: GatewayServerState.stopped,
+      message: 'API Gateway stopped',
+    ));
+
+    _logger.info('API Gateway 已停止');
+  }
+
+  /// 获取服务定位器
+  RuntimeServiceLocator get serviceLocator {
+    _ensureInitialized();
+    return _serviceLocator;
+  }
+
+  /// 获取 KernelService（Gateway 启动后可用）
+  KernelService? get kernelService => _bootstrapResult?.kernelService;
+
+  /// 获取共享 LiteAgentSDK 实例（Gateway 启动后可用）
+  LiteAgentSDK? get liteAgentSdk => _bootstrapResult?.liteAgentSdk;
+
+  void _ensureInitialized() {
+    if (!_isInitialized) {
+      throw StateError(
+        'GatewayHost 未初始化。请先调用 initialize() 方法。',
+      );
+    }
+  }
+
+  /// 检查端口是否可用（含二次重试）
+  Future<bool> _checkPortAvailable(int port) async {
+    if (await _isPortAvailable(port)) {
+      return true;
+    }
+
+    _logger.info('端口 $port 仍被占用，再次尝试释放...');
+    await _killProcessUsingPort(port);
+    await Future.delayed(const Duration(milliseconds: 500));
+
+    return await _isPortAvailable(port);
+  }
+
+  /// 检查端口是否可用
+  Future<bool> _isPortAvailable(int port) async {
+    try {
+      final socket = await ServerSocket.bind('0.0.0.0', port);
+      await socket.close();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// 终止占用指定端口的进程
+  Future<void> _killProcessUsingPort(int port) async {
+    try {
+      if (Platform.isMacOS || Platform.isLinux) {
+        final result = await Process.run('lsof', ['-i', ':$port', '-t']);
+        if (result.exitCode == 0) {
+          final output = result.stdout.toString().trim();
+          if (output.isEmpty) return;
+
+          final pids = output.split('\n').where((s) => s.isNotEmpty).toSet();
+          final selfPid = pid;
+          for (final pidStr in pids) {
+            final targetPid = int.tryParse(pidStr);
+            if (targetPid != null && targetPid != selfPid) {
+              _logger.info('检测到端口 $port 被占用，正在终止进程 PID: $targetPid');
+              try {
+                Process.killPid(targetPid, ProcessSignal.sigterm);
+                await Future.delayed(const Duration(milliseconds: 100));
+                try {
+                  Process.killPid(targetPid, ProcessSignal.sigkill);
+                } catch (_) {}
+              } catch (e) {
+                _logger.warning('无法终止进程 PID: $targetPid, 错误: $e');
+              }
+            }
+          }
+        }
+      } else if (Platform.isWindows) {
+        final result = await Process.run('netstat', ['-ano']);
+        if (result.exitCode == 0) {
+          final lines = result.stdout.toString().split('\n');
+          final pidsToKill = <String>{};
+          final selfPid = pid.toString();
+          for (final line in lines) {
+            if (line.contains(':$port') && line.contains('LISTENING')) {
+              final parts = line.trim().split(RegExp(r'\s+'));
+              if (parts.isNotEmpty && parts.last != selfPid) {
+                pidsToKill.add(parts.last);
+              }
+            }
+          }
+          for (final pidStr in pidsToKill) {
+            _logger.info('检测到端口 $port 被占用，正在终止进程 PID: $pidStr');
+            await Process.run('taskkill', ['/F', '/PID', pidStr]);
+          }
+        }
+      }
+    } catch (e) {
+      _logger.warning('清理端口时发生错误: $e');
+    }
+  }
+
+  /// 订阅 AppCatalogProvider 的变更 Stream
+  ///
+  /// 当 app 列表发生变化时，将最新 app 元数据以 preset 形式推送到
+  /// LiteAgent / kernel。
+  void _subscribeAppChanges(KernelBootstrapResult bootstrapResult) {
+    final kernelService = bootstrapResult.kernelService;
+    if (kernelService == null) return;
+
+    _appCatalogSub = _appCatalog.changes.listen((_) {
+      _syncAppPresetsToKernel(bootstrapResult, source: 'App 列表变更').then((_) {
+        _logger.info('App 列表变更已同步到 Kernel');
+      }).catchError((e) {
+        _logger.warning('同步 App 列表到 Kernel 失败: $e');
+      });
+    });
+  }
+
+  /// 订阅 ModelStore 远端模型变更
+  void _subscribeRemoteModelChanges(KernelBootstrapResult bootstrapResult) {
+    _remoteModelsSub = ModelStore.instance.remoteModelsChanged.listen((_) {
+      _syncServicesToKernel(bootstrapResult, '远端模型');
+    });
+  }
+
+  /// 订阅外部服务状态变更，动态同步配置到 kernel
+  ///
+  /// 通过 ServiceLocator 的统一 serviceStatusStream 监听所有服务状态变化，
+  /// 当服务启动或停止时将最新配置推送到 kernel。
+  void _subscribeServiceStatusChanges(KernelBootstrapResult bootstrapResult) {
+    _logger.info(
+      'Gateway installing service status subscription: '
+      'kernelServiceAvailable=${bootstrapResult.kernelService != null}, '
+      'hasExistingSubscription=${_serviceStatusSub != null}',
+    );
+    _serviceStatusSub = _serviceLocator.serviceStatusStream.listen((event) {
+      _logger.info(
+        'Gateway received service status event: $event',
+      );
+      if (event.state == ServiceState.running ||
+          event.state == ServiceState.stopped) {
+        _syncServicesToKernel(
+          bootstrapResult,
+          ApiConfig.getDisplayName(event.serviceKey),
+        );
+      }
+    });
+  }
+
+  /// 将当前所有服务配置同步到 kernel
+  void _syncServicesToKernel(
+      KernelBootstrapResult bootstrapResult, String source) {
+    if (bootstrapResult.kernelService == null) {
+      _logger.info(
+        '$source 服务状态变更跳过同步: kernelService 尚未可用',
+      );
+      return;
+    }
+    bootstrapResult
+        .syncServicesFromServiceLocator(_serviceLocator)
+        .then((updated) {
+      if (updated) {
+        _logger.info('$source 服务状态变更已同步到 Kernel');
+      } else {
+        _logger.info('$source 服务状态变更未产生任何 Kernel 更新');
+      }
+    }).catchError((e) {
+      _logger.warning('同步 $source 服务状态到 Kernel 失败: $e');
+    });
+  }
+
+  /// 远端模型变更时调用，将最新模型列表同步到 Kernel
+  ///
+  /// 保留该入口供宿主显式触发（ModelStore 事件流之外的兜底）。
+  void notifyRemoteModelsChanged() {
+    final result = _bootstrapResult;
+    if (result == null) return;
+    _syncServicesToKernel(result, '远端模型');
+  }
+
+  Future<void> _syncAppPresetsToKernel(
+    KernelBootstrapResult bootstrapResult, {
+    required String source,
+  }) async {
+    final kernelService = bootstrapResult.kernelService;
+    if (kernelService == null) return;
+
+    final apps = await _appCatalog.getAppInfoList();
+    final presets = apps.map(_buildAppPresetOpenSpec).toList(growable: false);
+    await kernelService.setPresetOpenSpecList(presets);
+    _logger.info('$source 已同步 ${presets.length} 个 app preset 到 Kernel');
+  }
+
+  PresetOpenSpec _buildAppPresetOpenSpec(AppInfo app) {
+    final description =
+        app.description.trim().isEmpty ? '无描述' : app.description.trim();
+    return PresetOpenSpec(
+      systemPrompt: 'AgentOS app preset\n'
+          'bundleId: ${app.bundleId}\n'
+          'name: ${app.name}\n'
+          'version: ${app.version}\n'
+          'description: $description\n'
+          'Use this metadata when the user asks about or refers to this app.',
+    );
+  }
+
+  /// 取消 app 列表变更订阅
+  void _cancelAppSubscriptions() {
+    _appCatalogSub?.cancel();
+    _appCatalogSub = null;
+    _remoteModelsSub?.cancel();
+    _remoteModelsSub = null;
+  }
+
+  /// 取消服务状态变更订阅
+  void _cancelServiceSubscriptions() {
+    _serviceStatusSub?.cancel();
+    _serviceStatusSub = null;
+  }
+
+  /// 释放资源
+  void dispose() {
+    stop();
+    _statusController.close();
+    _isInitialized = false;
+  }
+}

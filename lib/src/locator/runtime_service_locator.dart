@@ -1,0 +1,653 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+
+// agentos_api 同样导出了 ModelTask（task=chat/embedding/asr/tts），但 runtime
+// 的 ModelTask 还携带端口分配等本地信息，故在此隐藏 api 包的 ModelTask。
+import 'package:agentos_api/agentos_api.dart' hide ModelTask;
+
+import '../apps/app_catalog_provider.dart';
+import '../logging/app_logger.dart';
+import '../model/model_provider.dart';
+import '../model/model_repository.dart'
+    show ModelTask, Modality, ModelRepository;
+import '../model/model_store.dart';
+import '../storage/model_records.dart';
+import '../supervisor/services/agent_server_service.dart';
+import '../supervisor/services/embedding_service.dart';
+import '../supervisor/services/llama_service.dart';
+import '../supervisor/services/opentool_daemon_service.dart';
+import '../supervisor/services/tts_service.dart';
+import '../supervisor/services/whisper_service.dart';
+
+/// AgentOS Runtime 服务定位器
+///
+/// 原 agentos_desktop 的 DesktopServiceLocator 下沉实现：
+/// - 服务端口与状态来自 runtime 受管服务；
+/// - 远端模型来自 [ModelStore]（替代原 GetX ModelManagerController）；
+/// - 应用列表来自 [AppCatalogProvider]（desktop 注入第三方应用，embedding 为空）。
+class RuntimeServiceLocator implements AgentOSServiceLocator {
+  static final _logger = AppLogger.gateway;
+
+  RuntimeServiceLocator({
+    AppCatalogProvider appCatalog = const EmptyAppCatalog(),
+  }) : _appCatalog = appCatalog {
+    _initServiceStatusStream();
+  }
+
+  AppCatalogProvider _appCatalog;
+
+  /// 应用目录提供方（宿主可在初始化后替换）
+  AppCatalogProvider get appCatalog => _appCatalog;
+  set appCatalog(AppCatalogProvider provider) => _appCatalog = provider;
+
+  final _serviceStatusController =
+      StreamController<ServiceStatusEvent>.broadcast();
+  final List<StreamSubscription> _serviceStatusSubs = [];
+
+  @override
+  Stream<ServiceStatusEvent> get serviceStatusStream =>
+      _serviceStatusController.stream;
+
+  void _initServiceStatusStream() {
+    _serviceStatusSubs.add(
+      AgentServerService.instance.statusStream.listen((status) {
+        _serviceStatusController.add(ServiceStatusEvent(
+          serviceKey: ApiConfig.serviceLiteagent,
+          state: _mapAgentServerState(status.state),
+          port: status.port,
+          message: status.message,
+        ));
+      }),
+    );
+
+    _serviceStatusSubs.add(
+      OpentoolDaemonService.instance.statusStream.listen((status) {
+        _serviceStatusController.add(ServiceStatusEvent(
+          serviceKey: ApiConfig.serviceOpentool,
+          state: _mapOpentoolDaemonState(status.state),
+          port: status.port,
+          message: status.message,
+        ));
+      }),
+    );
+
+    _serviceStatusSubs.add(
+      EmbeddingService.instance.statusStream.listen((status) {
+        final event = ServiceStatusEvent(
+          serviceKey: ApiConfig.serviceEmbeddings,
+          state: _mapEmbeddingServiceState(status.state),
+          port: status.embeddingPort,
+          message: status.message,
+        );
+        _logger.info(
+          'RuntimeServiceLocator forwarding embeddings status: '
+          'state=${status.state.name}, '
+          'message=${status.message}, '
+          'serviceEvent=$event, '
+          'embeddingIsRunning=${EmbeddingService.instance.isRunning}',
+        );
+        _serviceStatusController.add(event);
+      }),
+    );
+
+    _serviceStatusSubs.add(
+      LlamaService.instance.statusStream.listen((status) {
+        _serviceStatusController.add(ServiceStatusEvent(
+          serviceKey: _llamaModelTypeToServiceKey(status.modelType)
+              ?? ApiConfig.serviceLlmChat,
+          state: _mapLlamaServerState(status.state),
+          port: status.port,
+          message: status.message,
+          modelId: status.modelId,
+          modelType: status.modelType?.name,
+        ));
+      }),
+    );
+
+    _serviceStatusSubs.add(
+      WhisperService.instance.statusStream.listen((status) {
+        _serviceStatusController.add(ServiceStatusEvent(
+          serviceKey: ApiConfig.serviceLlmAsr,
+          state: _mapWhisperServerState(status.state),
+          port: status.port,
+          message: status.message,
+          modelId: status.modelId,
+          modelType: ModelTask.asr.name,
+        ));
+      }),
+    );
+
+    _serviceStatusSubs.add(
+      TtsService.instance.statusStream.listen((status) {
+        _serviceStatusController.add(ServiceStatusEvent(
+          serviceKey: ApiConfig.serviceLlmTts,
+          state: _mapTtsServerState(status.state),
+          port: status.port,
+          message: status.message,
+          modelId: status.modelId,
+          modelType: ModelTask.tts.name,
+        ));
+      }),
+    );
+  }
+
+  static ServiceState _mapAgentServerState(AgentServerState s) {
+    switch (s) {
+      case AgentServerState.stopped:  return ServiceState.stopped;
+      case AgentServerState.starting: return ServiceState.starting;
+      case AgentServerState.running:  return ServiceState.running;
+      case AgentServerState.error:    return ServiceState.error;
+    }
+  }
+
+  static ServiceState _mapOpentoolDaemonState(OpentoolDaemonState s) {
+    switch (s) {
+      case OpentoolDaemonState.stopped:  return ServiceState.stopped;
+      case OpentoolDaemonState.starting: return ServiceState.starting;
+      case OpentoolDaemonState.running:  return ServiceState.running;
+      case OpentoolDaemonState.error:    return ServiceState.error;
+    }
+  }
+
+  static ServiceState _mapEmbeddingServiceState(EmbeddingServiceState s) {
+    switch (s) {
+      case EmbeddingServiceState.stopped:  return ServiceState.stopped;
+      case EmbeddingServiceState.starting: return ServiceState.starting;
+      case EmbeddingServiceState.running:  return ServiceState.running;
+      case EmbeddingServiceState.error:    return ServiceState.error;
+    }
+  }
+
+  static String? _llamaModelTypeToServiceKey(ModelTask? type) {
+    if (type == null) return null;
+    switch (type) {
+      case ModelTask.chat:      return ApiConfig.serviceLlmChat;
+      case ModelTask.embedding: return ApiConfig.serviceLlmEmbedding;
+      case ModelTask.tts:       return ApiConfig.serviceLlmTts;
+      case ModelTask.asr:       return ApiConfig.serviceLlmAsr;
+    }
+  }
+
+  static ServiceState _mapLlamaServerState(LlamaServerState s) {
+    switch (s) {
+      case LlamaServerState.stopped:  return ServiceState.stopped;
+      case LlamaServerState.starting: return ServiceState.starting;
+      case LlamaServerState.running:  return ServiceState.running;
+      case LlamaServerState.error:    return ServiceState.error;
+    }
+  }
+
+  static ServiceState _mapWhisperServerState(WhisperServerState s) {
+    switch (s) {
+      case WhisperServerState.stopped:  return ServiceState.stopped;
+      case WhisperServerState.starting: return ServiceState.starting;
+      case WhisperServerState.running:  return ServiceState.running;
+      case WhisperServerState.error:    return ServiceState.error;
+    }
+  }
+
+  static ServiceState _mapTtsServerState(TtsServerState s) {
+    switch (s) {
+      case TtsServerState.stopped:  return ServiceState.stopped;
+      case TtsServerState.starting: return ServiceState.starting;
+      case TtsServerState.running:  return ServiceState.running;
+      case TtsServerState.error:    return ServiceState.error;
+    }
+  }
+
+  /// 释放服务状态流资源
+  void dispose() {
+    for (final sub in _serviceStatusSubs) {
+      sub.cancel();
+    }
+    _serviceStatusSubs.clear();
+    _serviceStatusController.close();
+  }
+
+  /// 服务键到 ModelTask 的映射
+  static const Map<String, ModelTask> _serviceKeyToModelType = {
+    'llm_chat': ModelTask.chat,
+    'llm_embedding': ModelTask.embedding,
+    'llm_tts': ModelTask.tts,
+    'llm_asr': ModelTask.asr,
+  };
+
+  /// 通过 hash id 反查运行中的本地模型端口
+  ///
+  /// 遍历所有运行实例，用 (type, internalId) 重新计算 hash 并匹配，
+  /// 保证与 getLlmModelList 中的 id 生成规则一致
+  int? _getPortByHashId(LlamaService llamaService, String hashId) {
+    for (final instance in llamaService.runningInstances) {
+      final internalId = instance.currentModelId;
+      if (internalId == null) continue;
+      if (_generateModelHashId(instance.modelType.name, internalId) == hashId) {
+        return instance.currentPort;
+      }
+    }
+    return null;
+  }
+
+  /// 基于模型类型和内部 id 生成确定性 hash id（SHA-256 前 12 位 hex）
+  String _generateModelHashId(String type, String modelId) {
+    final input = '$type:$modelId';
+    final bytes = utf8.encode(input);
+    final digest = sha256.convert(bytes);
+    return digest.toString().substring(0, 12);
+  }
+
+  @override
+  String get liteagentBaseUrl {
+    final port = AgentServerService.instance.currentPort;
+    return 'http://127.0.0.1:$port/api/v1';
+  }
+
+  @override
+  Future<int?> getServicePort(String serviceKey, {String? modelId}) async {
+    switch (serviceKey) {
+      case ApiConfig.serviceLiteagent:
+        return AgentServerService.defaultPort;
+
+      case ApiConfig.serviceOpentool:
+        return OpentoolDaemonService.defaultPort;
+
+      case ApiConfig.serviceEmbeddings:
+        if (EmbeddingService.instance.isRunning) {
+          return EmbeddingService.instance.embeddingPort;
+        }
+        return null;
+
+      case ApiConfig.serviceLlmAsr:
+        if (WhisperService.instance.isRunning) {
+          return WhisperService.instance.currentPort;
+        }
+        continue llamaFallback;
+
+      case ApiConfig.serviceLlmTts:
+        if (TtsService.instance.isRunning) {
+          return TtsService.instance.currentPort;
+        }
+        return null;
+
+      llamaFallback:
+      case ApiConfig.serviceLlmChat:
+      case ApiConfig.serviceLlmEmbedding:
+        final modelType = _serviceKeyToModelType[serviceKey];
+        if (modelType == null) return null;
+
+        final llamaService = LlamaService.instance;
+
+        if (modelId != null && modelId.isNotEmpty) {
+          final port = _getPortByHashId(llamaService, modelId);
+          if (port != null) return port;
+        }
+
+        final instances = llamaService.getRunningInstancesByType(modelType);
+        return instances.isNotEmpty ? instances.first.currentPort : null;
+
+      default:
+        return null;
+    }
+  }
+
+  @override
+  Future<List<AppInfo>> getAppInfoList() => _appCatalog.getAppInfoList();
+
+  @override
+  Future<List<LlmModelInfo>> getLlmModelList() async {
+    final modelList = <LlmModelInfo>[];
+    final modelRepository = ModelRepository.instance;
+
+    // 获取所有内置模型信息（用于查找模型详情）
+    final builtinModels = await modelRepository.getBuiltinModels();
+    final importedModelsMeta = await modelRepository.getImportedModelsMeta();
+    final ctxSizes = await modelRepository.getAllModelContextSizes();
+
+    // 获取 LlamaService 的所有运行实例
+    final llamaInstances = LlamaService.instance.runningInstances;
+    for (final instance in llamaInstances) {
+      final modelId = instance.currentModelId;
+      if (modelId == null) continue;
+
+      // 尝试从内置模型中查找详细信息
+      final builtinModel =
+          builtinModels.where((m) => m.id == modelId).firstOrNull;
+      final importedMeta = importedModelsMeta[modelId];
+
+      final ctxSize = ctxSizes[modelId];
+      if (builtinModel != null) {
+        final task = builtinModel.task;
+        final vision =
+            builtinModel.inputModalities.contains(Modality.image) ||
+            builtinModel.inputModalities.contains(Modality.video);
+        modelList.add(LlmModelInfo(
+          id: _generateModelHashId(
+              _legacyTypeFor(task, vision), builtinModel.id),
+          name: builtinModel.name,
+          alias: '',
+          // 本地模型统一通过 llama.cpp server OpenAI 兼容端点，adapter 应为 openai
+          provider: ModelProvider.openai,
+          description: builtinModel.description,
+          parameters: builtinModel.parameters,
+          paramsB: builtinModel.paramsB,
+          quantization: builtinModel.quantization,
+          sizeGB: builtinModel.sizeGB,
+          minRAMGB: builtinModel.minRAMGB,
+          downloadUrl: builtinModel.downloadUrl,
+          tags: const [],
+          repoId: builtinModel.repoId ?? '',
+          type: _legacyTypeFor(task, vision),
+          contextWindowSize: ctxSize,
+          task: task.name,
+          inputModalities: _modalityValues(builtinModel.inputModalities),
+          outputModalities: _modalityValues(builtinModel.outputModalities),
+          vision: vision,
+          stream: builtinModel.capabilities.stream,
+          toolCall: builtinModel.capabilities.toolCall,
+          reasoning: builtinModel.capabilities.reasoning,
+        ));
+      } else if (importedMeta != null) {
+        final task = importedMeta.task;
+        final legacyType = _legacyTypeFor(task, false);
+        modelList.add(LlmModelInfo(
+          id: _generateModelHashId(legacyType, modelId),
+          name: modelId,
+          alias: '',
+          // 本地导入模型同样通过 llama.cpp server OpenAI 兼容端点
+          provider: ModelProvider.openai,
+          description: 'imported ${task.name} model',
+          parameters: '',
+          paramsB: 0,
+          quantization: '',
+          sizeGB: importedMeta.sizeBytes / (1024 * 1024 * 1024),
+          minRAMGB: 0,
+          downloadUrl: '',
+          tags: [legacyType],
+          repoId: '',
+          type: legacyType,
+          contextWindowSize: ctxSize,
+          task: task.name,
+          inputModalities: _defaultInputs(task),
+          outputModalities: _defaultOutputs(task),
+        ));
+      } else {
+        final task = instance.modelType;
+        final legacyType = _legacyTypeFor(task, false);
+        modelList.add(LlmModelInfo(
+          id: _generateModelHashId(legacyType, modelId),
+          name: instance.currentModelAlias ?? modelId,
+          alias: instance.currentModelAlias ?? '',
+          provider: ModelProvider.openai,
+          description: '${task.name} model',
+          parameters: '',
+          paramsB: 0,
+          quantization: '',
+          sizeGB: 0,
+          minRAMGB: 0,
+          downloadUrl: '',
+          tags: [legacyType],
+          repoId: '',
+          type: legacyType,
+          contextWindowSize: ctxSize,
+          task: task.name,
+          inputModalities: _defaultInputs(task),
+          outputModalities: _defaultOutputs(task),
+        ));
+      }
+    }
+
+    // 获取 WhisperService 的运行状态
+    final whisperService = WhisperService.instance;
+    if (whisperService.isRunning) {
+      final modelId = whisperService.runningModelId;
+      if (modelId != null) {
+        // 尝试从内置模型中查找 Whisper 模型详情
+        final builtinModel =
+            builtinModels.where((m) => m.id == modelId).firstOrNull;
+        final importedMeta = importedModelsMeta[modelId];
+
+        final whisperCtxSize = ctxSizes[modelId];
+        const asrLegacyType = 'audioTextToText';
+        if (builtinModel != null) {
+          modelList.add(LlmModelInfo(
+            id: _generateModelHashId(asrLegacyType, builtinModel.id),
+            name: builtinModel.name,
+            alias: '',
+            provider: ModelProvider.openai,
+            description: builtinModel.description,
+            parameters: builtinModel.parameters,
+            paramsB: builtinModel.paramsB,
+            quantization: builtinModel.quantization,
+            sizeGB: builtinModel.sizeGB,
+            minRAMGB: builtinModel.minRAMGB,
+            downloadUrl: builtinModel.downloadUrl,
+            tags: const [],
+            repoId: builtinModel.repoId ?? '',
+            type: asrLegacyType,
+            contextWindowSize: whisperCtxSize,
+            task: ModelTask.asr.name,
+            inputModalities: _modalityValues(builtinModel.inputModalities),
+            outputModalities: _modalityValues(builtinModel.outputModalities),
+            stream: builtinModel.capabilities.stream,
+            toolCall: builtinModel.capabilities.toolCall,
+            reasoning: builtinModel.capabilities.reasoning,
+          ));
+        } else if (importedMeta != null) {
+          modelList.add(LlmModelInfo(
+            id: _generateModelHashId(asrLegacyType, modelId),
+            name: modelId,
+            alias: '',
+            provider: ModelProvider.openai,
+            description: 'imported audio text to text model',
+            parameters: '',
+            paramsB: 0,
+            quantization: '',
+            sizeGB: importedMeta.sizeBytes / (1024 * 1024 * 1024),
+            minRAMGB: 0,
+            downloadUrl: '',
+            tags: const [asrLegacyType],
+            repoId: '',
+            type: asrLegacyType,
+            contextWindowSize: whisperCtxSize,
+            task: ModelTask.asr.name,
+            inputModalities: _defaultInputs(ModelTask.asr),
+            outputModalities: _defaultOutputs(ModelTask.asr),
+          ));
+        } else {
+          modelList.add(LlmModelInfo(
+            id: _generateModelHashId(asrLegacyType, modelId),
+            name: modelId,
+            alias: '',
+            provider: ModelProvider.openai,
+            description: 'audio text to text model',
+            parameters: '',
+            paramsB: 0,
+            quantization: '',
+            sizeGB: 0,
+            minRAMGB: 0,
+            downloadUrl: '',
+            tags: const [asrLegacyType],
+            repoId: '',
+            type: asrLegacyType,
+            contextWindowSize: whisperCtxSize,
+            task: ModelTask.asr.name,
+            inputModalities: _defaultInputs(ModelTask.asr),
+            outputModalities: _defaultOutputs(ModelTask.asr),
+          ));
+        }
+      }
+    }
+
+    // 获取 TtsService 的运行状态
+    final ttsService = TtsService.instance;
+    if (ttsService.isRunning) {
+      final modelId = ttsService.runningModelId;
+      if (modelId != null) {
+        final builtinModel =
+            builtinModels.where((m) => m.id == modelId).firstOrNull;
+        final importedMeta = importedModelsMeta[modelId];
+
+        const ttsLegacyType = 'textToSpeech';
+        if (builtinModel != null) {
+          modelList.add(LlmModelInfo(
+            id: _generateModelHashId(ttsLegacyType, builtinModel.id),
+            name: builtinModel.name,
+            alias: '',
+            provider: ModelProvider.openai,
+            description: builtinModel.description,
+            parameters: builtinModel.parameters,
+            paramsB: builtinModel.paramsB,
+            quantization: builtinModel.quantization,
+            sizeGB: builtinModel.sizeGB,
+            minRAMGB: builtinModel.minRAMGB,
+            downloadUrl: builtinModel.downloadUrl,
+            tags: const [],
+            repoId: builtinModel.repoId ?? '',
+            type: ttsLegacyType,
+            task: ModelTask.tts.name,
+            inputModalities: _modalityValues(builtinModel.inputModalities),
+            outputModalities: _modalityValues(builtinModel.outputModalities),
+            stream: builtinModel.capabilities.stream,
+            toolCall: builtinModel.capabilities.toolCall,
+            reasoning: builtinModel.capabilities.reasoning,
+          ));
+        } else if (importedMeta != null) {
+          modelList.add(LlmModelInfo(
+            id: _generateModelHashId(ttsLegacyType, modelId),
+            name: modelId,
+            alias: '',
+            provider: ModelProvider.openai,
+            description: 'imported text to speech model',
+            parameters: '',
+            paramsB: 0,
+            quantization: '',
+            sizeGB: importedMeta.sizeBytes / (1024 * 1024 * 1024),
+            minRAMGB: 0,
+            downloadUrl: '',
+            tags: const [ttsLegacyType],
+            repoId: '',
+            type: ttsLegacyType,
+            task: ModelTask.tts.name,
+            inputModalities: _defaultInputs(ModelTask.tts),
+            outputModalities: _defaultOutputs(ModelTask.tts),
+          ));
+        } else {
+          modelList.add(LlmModelInfo(
+            id: _generateModelHashId(ttsLegacyType, modelId),
+            name: modelId,
+            alias: '',
+            provider: ModelProvider.openai,
+            description: 'text to speech model',
+            parameters: '',
+            paramsB: 0,
+            quantization: '',
+            sizeGB: 0,
+            minRAMGB: 0,
+            downloadUrl: '',
+            tags: const [ttsLegacyType],
+            repoId: '',
+            type: ttsLegacyType,
+            task: ModelTask.tts.name,
+            inputModalities: _defaultInputs(ModelTask.tts),
+            outputModalities: _defaultOutputs(ModelTask.tts),
+          ));
+        }
+      }
+    }
+
+    // 追加远端模型（平台 + 自定义），来源：ModelStore（Hive 持久化 + 宿主同步）
+    final store = ModelStore.instance;
+    for (final remote in store.platformRemoteModels.where((m) => !m.isDisabled)) {
+      modelList.add(_remoteRecordToLlmModelInfo(remote, isCustom: false));
+    }
+    for (final remote in store.customRemoteModels.where((m) => !m.isDisabled)) {
+      modelList.add(_remoteRecordToLlmModelInfo(remote, isCustom: true));
+    }
+
+    return modelList;
+  }
+
+  LlmModelInfo _remoteRecordToLlmModelInfo(
+    RemoteModelRecord remote, {
+    required bool isCustom,
+  }) {
+    final vision = remote.inputModalities.contains(Modality.image) ||
+        remote.inputModalities.contains(Modality.video);
+    final legacyType = _legacyTypeFor(remote.task, vision);
+    return LlmModelInfo(
+      id: isCustom ? remote.id : _generateModelHashId(legacyType, remote.id),
+      name: remote.name,
+      alias: remote.alias,
+      provider: ModelProvider.adapter(remote.provider),
+      description: remote.description,
+      parameters: '',
+      paramsB: 0,
+      quantization: '',
+      sizeGB: 0,
+      minRAMGB: 0,
+      downloadUrl: '',
+      tags: const ['remote'],
+      repoId: '',
+      type: legacyType,
+      contextWindowSize: remote.contextSize,
+      baseUrl: remote.baseUrl,
+      apiKey: remote.apiKey,
+      isCustom: isCustom,
+      task: remote.task.name,
+      inputModalities: _modalityValues(remote.inputModalities),
+      outputModalities: _modalityValues(remote.outputModalities),
+      vision: vision,
+      stream: remote.capabilities.stream,
+      toolCall: remote.capabilities.toolCall,
+      reasoning: remote.capabilities.reasoning,
+    );
+  }
+
+  // ===========================================================================
+  // LlmModelInfo schema helpers
+  // ===========================================================================
+
+  /// 把 [task] + [vision] 反向映射回 0.3.7 旧 `type` 字符串。
+  static String _legacyTypeFor(ModelTask task, bool vision) {
+    switch (task) {
+      case ModelTask.embedding:
+        return 'embedding';
+      case ModelTask.asr:
+        return 'audioTextToText';
+      case ModelTask.tts:
+        return 'textToSpeech';
+      case ModelTask.chat:
+        return vision ? 'imageTextToText' : 'textGeneration';
+    }
+  }
+
+  static List<String> _modalityValues(List<Modality> ms) =>
+      ms.map((m) => m.value).toList(growable: false);
+
+  /// 当 modality 元数据缺失时按任务类型派生默认值。
+  static List<String> _defaultInputs(ModelTask task, {bool vision = false}) {
+    switch (task) {
+      case ModelTask.chat:
+        return vision ? const ['text', 'image'] : const ['text'];
+      case ModelTask.embedding:
+        return const ['text'];
+      case ModelTask.asr:
+        return const ['audio'];
+      case ModelTask.tts:
+        return const ['text'];
+    }
+  }
+
+  static List<String> _defaultOutputs(ModelTask task) {
+    switch (task) {
+      case ModelTask.chat:
+        return const ['text'];
+      case ModelTask.embedding:
+        return const ['text'];
+      case ModelTask.asr:
+        return const ['text'];
+      case ModelTask.tts:
+        return const ['audio'];
+    }
+  }
+}

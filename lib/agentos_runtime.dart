@@ -1,0 +1,61 @@
+/// AgentOS Runtime
+///
+/// agentos_desktop 与 agentos_embedding 共同依赖的运行时核心包。
+library;
+
+// 门面与配置
+export 'src/runtime.dart';
+export 'src/runtime_config.dart';
+
+// 宿主抽象
+export 'src/host/runtime_host.dart';
+export 'src/host/runtime_events.dart';
+export 'src/host/runtime_compat.dart';
+export 'src/i18n/runtime_i18n.dart';
+
+// 应用目录
+export 'src/apps/app_catalog_provider.dart';
+
+// 配置
+export 'src/config/api_config.dart';
+
+// 系统信息
+export 'src/system/system_info_service.dart';
+export 'src/system/system_capability.dart';
+
+// 存储
+export 'src/storage/hive_storage.dart';
+export 'src/storage/model_records.dart';
+
+// 数据迁移
+export 'src/migration/migration.dart';
+export 'src/migration/migration_runner.dart';
+export 'src/migration/migrations.dart';
+
+// 服务编排
+export 'src/supervisor/service_supervisor.dart';
+export 'src/supervisor/process_registry.dart';
+export 'src/supervisor/services/agent_server_service.dart';
+export 'src/supervisor/services/opentool_daemon_service.dart';
+export 'src/supervisor/services/embedding_service.dart';
+export 'src/supervisor/services/llama_service.dart';
+export 'src/supervisor/services/whisper_service.dart';
+export 'src/supervisor/services/tts_service.dart';
+export 'src/supervisor/services/server_failure_extractor.dart';
+
+// 服务定位器与 Gateway
+export 'src/locator/runtime_service_locator.dart';
+export 'src/gateway/gateway_host.dart';
+
+// 模型
+export 'src/model/model_repository.dart';
+export 'src/model/model_provider.dart';
+export 'src/model/model_solution.dart';
+export 'src/model/model_store.dart';
+export 'src/model/migration_service.dart';
+export 'src/model/compatibility/compatibility_evaluator.dart';
+export 'src/model/compatibility/memory_estimator.dart';
+export 'src/model/compatibility/scorer.dart';
+
+// 日志
+export 'src/logging/app_logger.dart';
