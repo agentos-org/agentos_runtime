@@ -62,7 +62,14 @@ class ServiceSupervisor {
     // 1. 启动 API Gateway
     final gatewayStarted = await gateway.start();
     if (!gatewayStarted) {
-      _logger.severe('API Gateway 启动失败: 端口 ${gateway.currentPort} 被占用且无法释放');
+      final failure = gateway.lastStartFailure;
+      if (failure?.kind == GatewayStartFailureKind.coreInitError) {
+        _logger.severe(
+            'API Gateway 启动失败: 核心服务初始化错误: ${failure?.error}');
+      } else {
+        _logger.severe(
+            'API Gateway 启动失败: 端口 ${gateway.currentPort} 被占用且无法释放');
+      }
       return false;
     }
 

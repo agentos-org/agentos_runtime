@@ -34,6 +34,27 @@ class GatewayServerStatus {
   });
 }
 
+/// Gateway 启动失败原因
+enum GatewayStartFailureKind {
+  /// 端口被其他程序占用且无法释放
+  portInUse,
+
+  /// 核心服务初始化错误（如 SQLite 原生库加载失败、数据目录不可写等）
+  coreInitError,
+}
+
+/// Gateway 启动失败详情
+class GatewayStartFailure {
+  final GatewayStartFailureKind kind;
+  final Object? error;
+
+  const GatewayStartFailure(this.kind, [this.error]);
+
+  @override
+  String toString() => 'GatewayStartFailure(${kind.name}'
+      '${error != null ? ", $error" : ""})';
+}
+
 /// AgentOS API Gateway 宿主
 ///
 /// 原 agentos_desktop 的 AgentOSGatewayService 下沉实现：
@@ -72,6 +93,9 @@ class GatewayHost {
 
   bool _isInitialized = false;
   bool _isRunning = false;
+
+  /// 最近一次 start() 失败的原因（start() 返回 false 后可读）
+  GatewayStartFailure? lastStartFailure;
 
   final _statusController = StreamController<GatewayServerStatus>.broadcast();
 
@@ -161,6 +185,8 @@ class GatewayHost {
       return true;
     }
 
+    lastStartFailure = null;
+
     _statusController.add(const GatewayServerStatus(
       state: GatewayServerState.starting,
       message: 'starting API Gateway...',
@@ -174,6 +200,8 @@ class GatewayHost {
       // 检查端口是否可用（含二次重试）
       final portAvailable = await _checkPortAvailable(_port);
       if (!portAvailable) {
+        lastStartFailure =
+            const GatewayStartFailure(GatewayStartFailureKind.portInUse);
         _statusController.add(GatewayServerStatus(
           state: GatewayServerState.error,
           message: 'port $_port already in use',
@@ -234,11 +262,16 @@ class GatewayHost {
       _logger.info('API Gateway 已启动，端口: $_port');
       return true;
     } catch (e) {
+      // 端口检测已通过，此处异常属于核心服务初始化失败
+      // （如 SQLite 原生库加载失败、数据目录不可写、shelf 绑定异常等），
+      // 不应被上层误报为"端口被占用"。
+      lastStartFailure =
+          GatewayStartFailure(GatewayStartFailureKind.coreInitError, e);
       _statusController.add(GatewayServerStatus(
         state: GatewayServerState.error,
         message: 'start failed: $e',
       ));
-      _logger.severe('API Gateway 启动失败: $e');
+      _logger.severe('API Gateway 启动失败（核心服务初始化错误）: $e');
       return false;
     }
   }

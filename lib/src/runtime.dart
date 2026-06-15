@@ -138,11 +138,19 @@ class AgentOSRuntime {
       startEmbeddings: config.startEmbeddings,
     );
     if (!ok) {
-      _eventsController.add(RuntimeEvent(
-        type: RuntimeEventType.portConflict,
-        message: 'Gateway 端口被占用: ${gateway.currentPort}',
-        port: gateway.currentPort,
-      ));
+      final failure = gateway.lastStartFailure;
+      if (failure?.kind == GatewayStartFailureKind.coreInitError) {
+        _eventsController.add(RuntimeEvent(
+          type: RuntimeEventType.fatalError,
+          message: '核心服务初始化失败: ${failure?.error}',
+        ));
+      } else {
+        _eventsController.add(RuntimeEvent(
+          type: RuntimeEventType.portConflict,
+          message: 'Gateway 端口被占用: ${gateway.currentPort}',
+          port: gateway.currentPort,
+        ));
+      }
       return false;
     }
 
