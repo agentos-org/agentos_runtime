@@ -30,6 +30,20 @@ class LlamaServiceInstance {
   String? _libraryPath;
   final List<String> _recentStderr = [];
 
+  /// 是否为主动调用 stopServer 触发的退出（用于区分崩溃 / 正常停止）
+  bool _stopRequested = false;
+  /// 本轮连续自愈重启次数（成功稳定运行一段时间后清零）
+  int _autoRestartCount = 0;
+  /// 最近一次成功进入 running 状态的时刻
+  DateTime? _runningSince;
+  /// 最近一次启动参数，用于运行期崩溃后自愈重启
+  _StartParams? _lastStartParams;
+
+  /// 运行期非预期崩溃时最多自愈重启次数（超过则放弃并对外报错，避免无限崩溃循环）
+  static const int _maxAutoRestart = 3;
+  /// 持续稳定运行超过该时长后，认为已恢复，清零自愈计数
+  static const Duration _autoRestartResetWindow = Duration(seconds: 60);
+
   LlamaServiceInstance(this.modelType);
   
   /// 当前模型别名
@@ -74,6 +88,20 @@ class LlamaServiceInstance {
         port: _currentPort,
       );
     }
+
+    // 记录本轮启动参数 + 重置主动停止标记，供运行期崩溃后自愈重启使用
+    _stopRequested = false;
+    _lastStartParams = _StartParams(
+      modelPath: modelPath,
+      modelId: modelId,
+      modelAlias: modelAlias,
+      binPath: binPath,
+      mmprojPath: mmprojPath,
+      port: port,
+      contextSize: contextSize,
+      gpuLayers: gpuLayers,
+      threads: threads,
+    );
 
     // 检查模型文件是否存在
     final modelFile = File(modelPath);
@@ -171,8 +199,15 @@ class LlamaServiceInstance {
         // qwen3vl 架构在 pooling + warmup 时会触发 tensor out of bounds 断言失败
         // 等待上游 PR #18745 合并后可移除此参数
         args.add('--no-warmup');
+      } else {
+        // 纯文本嵌入模型不指定 pooling，由 llama.cpp 从模型元数据自动推断。
+        // 但必须同时抬高 n_ubatch（物理批）：带 pooling 的非因果嵌入要求整条序列
+        // 落在同一个 ubatch 内，而 -ub 默认仅 512，且不会随 -b 提升。
+        // 单段 token 数超过 512（中文文本极易触发）会导致 llama.cpp 断言/abort，
+        // 在 Windows 上表现为进程崩溃退出码 0xC0000409。
+        // mmproj 分支已在下方单独设置 -ub，故此处仅处理纯文本场景。
+        args.addAll(['-ub', contextSize.toString()]);
       }
-      // 纯文本嵌入模型不指定 pooling，由 llama.cpp 从模型元数据自动推断
     }
     
     // 需要 mmproj 的模型（VLM 模型、多模态嵌入模型等）
@@ -252,8 +287,46 @@ class LlamaServiceInstance {
 
       // 监听进程退出
       _serverProcess!.exitCode.then((code) {
+        final wasRunning = _isRunning;
         _isRunning = false;
         _currentModelId = null;
+
+        // 运行期非预期崩溃（已成功 running 且非主动停止）：
+        // 1) 输出最近 stderr，便于定位原生崩溃原因（如 ubatch 越界、GPU 错误等）；
+        // 2) 在有限次数内尝试自愈重启，超过上限则放弃并对外报错，避免无限崩溃循环。
+        if (wasRunning && !_stopRequested) {
+          final stderrDump = _recentStderr.isEmpty
+              ? '(无 stderr 输出)'
+              : _recentStderr.join();
+          _logger.severe(
+            '[${modelType.displayName}] 运行期异常退出 (exit code: $code)，最近输出:\n$stderrDump',
+          );
+
+          if (_shouldAutoRestart()) {
+            _autoRestartCount++;
+            _logger.warning(
+              '[${modelType.displayName}] 尝试自愈重启 (第 $_autoRestartCount/$_maxAutoRestart 次)',
+            );
+            _statusController.add(LlamaServerStatus(
+              state: LlamaServerState.starting,
+              message: 'modelServiceRestarting'.trParams({'type': modelType.localizedDisplayName}),
+              modelType: modelType,
+            ));
+            unawaited(_autoRestart());
+            return;
+          }
+
+          _logger.severe(
+            '[${modelType.displayName}] 连续崩溃已达上限 ($_maxAutoRestart 次)，停止自愈',
+          );
+          _statusController.add(LlamaServerStatus(
+            state: LlamaServerState.error,
+            message: 'modelServiceCrashLoop'.trParams({'type': modelType.localizedDisplayName, 'code': '$code'}),
+            modelType: modelType,
+          ));
+          return;
+        }
+
         _statusController.add(LlamaServerStatus(
           state: LlamaServerState.stopped,
           message: 'modelServiceStoppedWithCode'.trParams({'type': modelType.localizedDisplayName, 'code': '$code'}),
@@ -286,6 +359,7 @@ class LlamaServiceInstance {
         }
 
         _isRunning = true;
+        _runningSince = DateTime.now();
         _recentStderr.clear();
         
         // 注册进程到 ProcessRegistry
@@ -359,6 +433,11 @@ class LlamaServiceInstance {
 
   /// 停止服务
   Future<void> stopServer() async {
+    // 标记为主动停止，避免 exitCode 监听误判为崩溃而触发自愈重启
+    _stopRequested = true;
+    _autoRestartCount = 0;
+    _runningSince = null;
+
     int? pidToUnregister;
     
     if (_serverProcess != null) {
@@ -388,6 +467,66 @@ class LlamaServiceInstance {
       message: 'modelServiceStopped'.trParams({'type': modelType.localizedDisplayName}),
       modelType: modelType,
     ));
+  }
+
+  /// 是否应在运行期崩溃后自愈重启
+  ///
+  /// - 若上一次成功运行已持续超过 [_autoRestartResetWindow]，认为已恢复正常，先清零计数；
+  /// - 仅在保存了启动参数、且连续崩溃次数未超过上限时才重启。
+  bool _shouldAutoRestart() {
+    final since = _runningSince;
+    if (since != null &&
+        DateTime.now().difference(since) >= _autoRestartResetWindow) {
+      _autoRestartCount = 0;
+    }
+    return _lastStartParams != null && _autoRestartCount < _maxAutoRestart;
+  }
+
+  /// 使用上一次启动参数自愈重启
+  Future<void> _autoRestart() async {
+    final params = _lastStartParams;
+    if (params == null) {
+      return;
+    }
+    // 注销已退出进程并清空句柄，确保 startServer 重新走完整启动流程
+    final deadProcess = _serverProcess;
+    _serverProcess = null;
+    if (deadProcess != null) {
+      await ProcessRegistry.instance.unregisterProcess(deadProcess.pid);
+    }
+    _currentModelPath = null;
+
+    // 端口可能尚未完全释放，稍作等待
+    await Future.delayed(const Duration(milliseconds: 500));
+
+    try {
+      final result = await startServer(
+        modelPath: params.modelPath,
+        modelId: params.modelId,
+        modelAlias: params.modelAlias,
+        binPath: params.binPath,
+        mmprojPath: params.mmprojPath,
+        port: params.port ?? _currentPort,
+        contextSize: params.contextSize,
+        gpuLayers: params.gpuLayers,
+        threads: params.threads,
+      );
+      if (!result.success) {
+        _logger.severe(
+          '[${modelType.displayName}] 自愈重启失败: ${result.error ?? ''}',
+        );
+        _statusController.add(LlamaServerStatus(
+          state: LlamaServerState.error,
+          message: 'modelServiceRestartFailed'.trParams({
+            'type': modelType.localizedDisplayName,
+            'error': result.error ?? '',
+          }),
+          modelType: modelType,
+        ));
+      }
+    } catch (e) {
+      _logger.severe('[${modelType.displayName}] 自愈重启异常: $e');
+    }
   }
 
   /// 健康检查
@@ -938,6 +1077,31 @@ class LlamaStartResult {
     this.error,
     this.port,
     this.pid,
+  });
+}
+
+/// 启动参数快照，用于运行期崩溃后自愈重启
+class _StartParams {
+  final String modelPath;
+  final String modelId;
+  final String? modelAlias;
+  final String? binPath;
+  final String? mmprojPath;
+  final int? port;
+  final int contextSize;
+  final int gpuLayers;
+  final int threads;
+
+  const _StartParams({
+    required this.modelPath,
+    required this.modelId,
+    required this.modelAlias,
+    required this.binPath,
+    required this.mmprojPath,
+    required this.port,
+    required this.contextSize,
+    required this.gpuLayers,
+    required this.threads,
   });
 }
 

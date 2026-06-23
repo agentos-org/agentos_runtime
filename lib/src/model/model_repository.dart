@@ -1852,9 +1852,9 @@ class ModelRepository {
     // 按分数降序排序
     scored.sort((a, b) => b.score.compareTo(a.score));
     
-    // 打印推荐分数日志
-    _logger.info('系统内存: ${capability.ramGB.toStringAsFixed(1)} GB, Backend: ${capability.backend.displayName}');
-    _logger.info('过滤后 ${scored.length}/${allModels.length} 个模型，按推荐分数排序:');
+    // 打印推荐分数日志（明细级：该方法被模型列表接口高频调用，避免 INFO 刷屏）
+    _logger.fine('系统内存: ${capability.ramGB.toStringAsFixed(1)} GB, Backend: ${capability.backend.displayName}');
+    _logger.fine('过滤后 ${scored.length}/${allModels.length} 个模型，按推荐分数排序:');
     for (int i = 0; i < scored.length; i++) {
       final s = scored[i];
       _logger.fine('  ${i + 1}. ${s.model.name} (${s.model.parameters}, ${s.model.quantization}): ${s.score.toStringAsFixed(1)} 分');
