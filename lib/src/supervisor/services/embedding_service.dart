@@ -11,12 +11,7 @@ import '../../i18n/runtime_i18n.dart';
 import '../../logging/app_logger.dart';
 
 /// Embedding 服务状态
-enum EmbeddingServiceState {
-  stopped,
-  starting,
-  running,
-  error,
-}
+enum EmbeddingServiceState { stopped, starting, running, error }
 
 /// Embedding 状态信息
 class EmbeddingServiceStatus {
@@ -70,11 +65,12 @@ class EmbeddingService {
   bool _isRunning = false;
   bool _isStarting = false;
   String? _binPath;
-  
+
   final int _chromaPort = ApiConfig.defaultChromaPort;
   final int _embeddingPort = ApiConfig.defaultEmbeddingPort;
-  
-  final _statusController = StreamController<EmbeddingServiceStatus>.broadcast();
+
+  final _statusController =
+      StreamController<EmbeddingServiceStatus>.broadcast();
 
   /// 服务状态流
   Stream<EmbeddingServiceStatus> get statusStream => _statusController.stream;
@@ -114,6 +110,9 @@ class EmbeddingService {
 
   /// 启动 Embedding 服务
   Future<EmbeddingServiceStartResult> startService() async {
+    final adopted = await _adoptExistingServiceIfReady();
+    if (adopted != null) return adopted;
+
     if (_isStarting) {
       return EmbeddingServiceStartResult(
         success: false,
@@ -140,7 +139,7 @@ class EmbeddingService {
 
     await _killProcessUsingPort(_chromaPort);
     await _killProcessUsingPort(_embeddingPort);
-    
+
     await Future.delayed(const Duration(milliseconds: 300));
 
     if (!await _isPortAvailable(_chromaPort)) {
@@ -148,39 +147,39 @@ class EmbeddingService {
       String errorMsg = 'portAlreadyInUse'.trParams({'port': '$_chromaPort'});
       if (processInfo != null) {
         final (pid, processName) = processInfo;
-        errorMsg += '\n${'portOccupiedBy'.trParams({'name': processName, 'pid': '$pid'})}';
+        errorMsg +=
+            '\n${'portOccupiedBy'.trParams({'name': processName, 'pid': '$pid'})}';
       }
       _isStarting = false;
-      return EmbeddingServiceStartResult(
-        success: false,
-        error: errorMsg,
-      );
+      return EmbeddingServiceStartResult(success: false, error: errorMsg);
     }
 
     if (!await _isPortAvailable(_embeddingPort)) {
       final processInfo = await _findProcessOnPort(_embeddingPort);
-      String errorMsg = 'portAlreadyInUse'.trParams({'port': '$_embeddingPort'});
+      String errorMsg = 'portAlreadyInUse'.trParams({
+        'port': '$_embeddingPort',
+      });
       if (processInfo != null) {
         final (pid, processName) = processInfo;
-        errorMsg += '\n${'portOccupiedBy'.trParams({'name': processName, 'pid': '$pid'})}';
+        errorMsg +=
+            '\n${'portOccupiedBy'.trParams({'name': processName, 'pid': '$pid'})}';
       }
       _isStarting = false;
-      return EmbeddingServiceStartResult(
-        success: false,
-        error: errorMsg,
-      );
+      return EmbeddingServiceStartResult(success: false, error: errorMsg);
     }
 
-    _emitStatus(EmbeddingServiceStatus(
-      state: EmbeddingServiceState.starting,
-      message: 'startingChroma'.tr,
-    ));
+    _emitStatus(
+      EmbeddingServiceStatus(
+        state: EmbeddingServiceState.starting,
+        message: 'startingChroma'.tr,
+      ),
+    );
 
     try {
       if (!Platform.isWindows) {
         await _ensureExecutable(chromaBinaryPath);
         await _ensureExecutable(embeddingBinaryPath);
-        
+
         if (Platform.isMacOS) {
           await Process.run('xattr', ['-cr', chromaBinaryPath]);
           await Process.run('xattr', ['-cr', embeddingBinaryPath]);
@@ -194,22 +193,21 @@ class EmbeddingService {
       final dataDir = await _getDataDirectory();
       final chromaDbPath = path.join(dataDir, 'chroma');
       _logger.info('Chroma 数据库路径: $chromaDbPath');
-      
+
       final chromaDataDir = Directory(chromaDbPath);
       if (!await chromaDataDir.exists()) {
         await chromaDataDir.create(recursive: true);
       }
 
-      _chromaProcess = await Process.start(
-        chromaBinaryPath,
-        [
-          'run',
-          '--host', '127.0.0.1',
-          '--port', _chromaPort.toString(),
-          '--path', chromaDbPath,
-        ],
-        mode: ProcessStartMode.normal,
-      );
+      _chromaProcess = await Process.start(chromaBinaryPath, [
+        'run',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        _chromaPort.toString(),
+        '--path',
+        chromaDbPath,
+      ], mode: ProcessStartMode.normal);
 
       _chromaProcess!.stdout.transform(utf8.decoder).listen((data) {
         if (kDebugMode) _logger.fine('[chroma] $data');
@@ -227,10 +225,12 @@ class EmbeddingService {
       });
 
       // 等待 Chroma 就绪
-      _emitStatus(EmbeddingServiceStatus(
-        state: EmbeddingServiceState.starting,
-        message: 'waitingChromaReady'.tr,
-      ));
+      _emitStatus(
+        EmbeddingServiceStatus(
+          state: EmbeddingServiceState.starting,
+          message: 'waitingChromaReady'.tr,
+        ),
+      );
 
       final chromaReady = await _waitForServiceReady(
         chromaBaseUrl,
@@ -239,6 +239,13 @@ class EmbeddingService {
       );
 
       if (!chromaReady) {
+        _emitStatus(
+          EmbeddingServiceStatus(
+            state: EmbeddingServiceState.error,
+            message: 'chromaStartTimeout'.tr,
+            chromaPort: _chromaPort,
+          ),
+        );
         await stopService();
         _isStarting = false;
         return EmbeddingServiceStartResult(
@@ -248,19 +255,23 @@ class EmbeddingService {
       }
 
       // 2. 启动 Embedding Server
-      _emitStatus(EmbeddingServiceStatus(
-        state: EmbeddingServiceState.starting,
-        message: 'startingEmbeddingServer'.tr,
-      ));
+      _emitStatus(
+        EmbeddingServiceStatus(
+          state: EmbeddingServiceState.starting,
+          message: 'startingEmbeddingServer'.tr,
+        ),
+      );
 
-      final embeddingWorkDir = _binPath != null 
-          ? path.dirname(_binPath!) 
+      final embeddingWorkDir = _binPath != null
+          ? path.dirname(_binPath!)
           : path.dirname(embeddingBinaryPath);
 
-      final homeDir = Platform.environment['HOME'] ?? 
-                      Platform.environment['USERPROFILE'] ?? 
-                      Directory.current.path;
-      final logDir = RuntimeEnv.serviceLogDir('embedding') ??
+      final homeDir =
+          Platform.environment['HOME'] ??
+          Platform.environment['USERPROFILE'] ??
+          Directory.current.path;
+      final logDir =
+          RuntimeEnv.serviceLogDir('embedding') ??
           path.join(homeDir, '.agentos', 'log', 'embedding');
 
       _embeddingProcess = await Process.start(
@@ -295,14 +306,16 @@ class EmbeddingService {
       if (embeddingReady) {
         _isRunning = true;
         _isStarting = false;
-        _emitStatus(EmbeddingServiceStatus(
-          state: EmbeddingServiceState.running,
-          message: 'embeddingServiceRunning'.tr,
-          embeddingPort: _embeddingPort,
-          chromaPort: _chromaPort,
-          embeddingPid: _embeddingProcess!.pid,
-          chromaPid: _chromaProcess!.pid,
-        ));
+        _emitStatus(
+          EmbeddingServiceStatus(
+            state: EmbeddingServiceState.running,
+            message: 'embeddingServiceRunning'.tr,
+            embeddingPort: _embeddingPort,
+            chromaPort: _chromaPort,
+            embeddingPid: _embeddingProcess!.pid,
+            chromaPid: _chromaProcess!.pid,
+          ),
+        );
 
         return EmbeddingServiceStartResult(
           success: true,
@@ -310,6 +323,14 @@ class EmbeddingService {
           chromaPort: _chromaPort,
         );
       } else {
+        _emitStatus(
+          EmbeddingServiceStatus(
+            state: EmbeddingServiceState.error,
+            message: 'embeddingServerStartTimeout'.tr,
+            embeddingPort: _embeddingPort,
+            chromaPort: _chromaPort,
+          ),
+        );
         await stopService();
         _isStarting = false;
         return EmbeddingServiceStartResult(
@@ -319,10 +340,12 @@ class EmbeddingService {
       }
     } catch (e) {
       _isStarting = false;
-      _emitStatus(EmbeddingServiceStatus(
-        state: EmbeddingServiceState.error,
-        message: 'serviceStartFailed'.trParams({'error': '$e'}),
-      ));
+      _emitStatus(
+        EmbeddingServiceStatus(
+          state: EmbeddingServiceState.error,
+          message: 'serviceStartFailed'.trParams({'error': '$e'}),
+        ),
+      );
       return EmbeddingServiceStartResult(
         success: false,
         error: 'serviceStartFailed'.trParams({'error': '$e'}),
@@ -333,20 +356,24 @@ class EmbeddingService {
   /// 处理 Chroma 异常退出
   void _handleChromaExit(int code) {
     _isRunning = false;
-    _emitStatus(EmbeddingServiceStatus(
-      state: EmbeddingServiceState.error,
-      message: 'chromaAbnormalExit'.trParams({'code': '$code'}),
-    ));
+    _emitStatus(
+      EmbeddingServiceStatus(
+        state: EmbeddingServiceState.error,
+        message: 'chromaAbnormalExit'.trParams({'code': '$code'}),
+      ),
+    );
     _embeddingProcess?.kill(ProcessSignal.sigterm);
   }
 
   /// 处理 Embedding Server 异常退出
   void _handleEmbeddingExit(int code) {
     _isRunning = false;
-    _emitStatus(EmbeddingServiceStatus(
-      state: EmbeddingServiceState.stopped,
-      message: 'embeddingServerStopped'.trParams({'code': '$code'}),
-    ));
+    _emitStatus(
+      EmbeddingServiceStatus(
+        state: EmbeddingServiceState.stopped,
+        message: 'embeddingServerStopped'.trParams({'code': '$code'}),
+      ),
+    );
   }
 
   /// 停止服务
@@ -379,10 +406,12 @@ class EmbeddingService {
 
     _isRunning = false;
 
-    _emitStatus(EmbeddingServiceStatus(
-      state: EmbeddingServiceState.stopped,
-      message: 'embeddingServiceStopped'.tr,
-    ));
+    _emitStatus(
+      EmbeddingServiceStatus(
+        state: EmbeddingServiceState.stopped,
+        message: 'embeddingServiceStopped'.tr,
+      ),
+    );
   }
 
   /// 健康检查
@@ -390,9 +419,9 @@ class EmbeddingService {
     if (!_isRunning) return false;
 
     try {
-      final response = await http.get(
-        Uri.parse('$apiBaseUrl/api/version'),
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .get(Uri.parse('$apiBaseUrl/api/version'))
+          .timeout(const Duration(seconds: 5));
 
       return response.statusCode == 200 || response.statusCode == 404;
     } catch (e) {
@@ -400,18 +429,60 @@ class EmbeddingService {
     }
   }
 
+  Future<EmbeddingServiceStartResult?> _adoptExistingServiceIfReady() async {
+    final chromaReady = await _probeServiceReady(
+      chromaBaseUrl,
+      '/api/v2/heartbeat',
+    );
+    final embeddingReady = await _probeServiceReady(apiBaseUrl, '/api/version');
+    if (!chromaReady || !embeddingReady) return null;
+
+    _logger.info('检测到已存在的 embedding/chroma 实例，直接接管状态');
+    _chromaProcess = null;
+    _embeddingProcess = null;
+    _isStarting = false;
+    _isRunning = true;
+    _emitStatus(
+      EmbeddingServiceStatus(
+        state: EmbeddingServiceState.running,
+        message: 'embeddingServiceRunning'.tr,
+        embeddingPort: _embeddingPort,
+        chromaPort: _chromaPort,
+      ),
+    );
+    return EmbeddingServiceStartResult(
+      success: true,
+      embeddingPort: _embeddingPort,
+      chromaPort: _chromaPort,
+    );
+  }
+
+  Future<bool> _probeServiceReady(String baseUrl, String healthPath) async {
+    try {
+      final response = await http
+          .get(Uri.parse('$baseUrl$healthPath'))
+          .timeout(const Duration(seconds: 2));
+      return response.statusCode == 200 ||
+          response.statusCode == 204 ||
+          response.statusCode == 404;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 获取数据存储目录
   Future<String> _getDataDirectory() async {
-    final homeDir = Platform.environment['HOME'] ?? 
-                    Platform.environment['USERPROFILE'] ?? 
-                    Directory.current.path;
+    final homeDir =
+        Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        Directory.current.path;
     final dataDir = path.join(homeDir, '.agentos', 'data', 'embedding');
-    
+
     final dir = Directory(dataDir);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
-    
+
     return dataDir;
   }
 
@@ -485,7 +556,7 @@ class EmbeddingService {
               }
             }
           }
-          
+
           for (final pidStr in pidsToKill) {
             _logger.warning('检测到端口 $port 被占用，正在终止进程 PID: $pidStr');
             await Process.run('taskkill', ['/F', '/PID', pidStr]);
@@ -507,7 +578,12 @@ class EmbeddingService {
           final pidStr = result.stdout.toString().trim().split('\n').first;
           final pid = int.tryParse(pidStr);
           if (pid != null) {
-            final psResult = await Process.run('ps', ['-p', pid.toString(), '-o', 'comm=']);
+            final psResult = await Process.run('ps', [
+              '-p',
+              pid.toString(),
+              '-o',
+              'comm=',
+            ]);
             final processName = psResult.stdout.toString().trim();
             return (pid, processName);
           }
@@ -522,10 +598,19 @@ class EmbeddingService {
               if (parts.isNotEmpty) {
                 final pid = int.tryParse(parts.last);
                 if (pid != null) {
-                  final taskResult = await Process.run('tasklist', ['/FI', 'PID eq $pid', '/FO', 'CSV', '/NH']);
+                  final taskResult = await Process.run('tasklist', [
+                    '/FI',
+                    'PID eq $pid',
+                    '/FO',
+                    'CSV',
+                    '/NH',
+                  ]);
                   final taskOutput = taskResult.stdout.toString().trim();
                   if (taskOutput.isNotEmpty) {
-                    final processName = taskOutput.split(',').first.replaceAll('"', '');
+                    final processName = taskOutput
+                        .split(',')
+                        .first
+                        .replaceAll('"', '');
                     return (pid, processName);
                   }
                 }
@@ -564,17 +649,26 @@ class EmbeddingService {
     }
 
     possiblePaths.add(path.join(executableDir, 'bin', binDir, platformInfo));
-    possiblePaths.add(path.join(executableDir, 'data', 'bin', binDir, platformInfo));
-    possiblePaths.add(path.join(executableDir, '..', 'Resources', 'bin', binDir, platformInfo));
+    possiblePaths.add(
+      path.join(executableDir, 'data', 'bin', binDir, platformInfo),
+    );
+    possiblePaths.add(
+      path.join(executableDir, '..', 'Resources', 'bin', binDir, platformInfo),
+    );
 
     final devBinPath = _findDevBinaryPath(binDir, platformInfo);
     if (devBinPath != null) {
       possiblePaths.add(devBinPath);
     }
 
-    final homeDir = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '';
+    final homeDir =
+        Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        '';
     if (homeDir.isNotEmpty) {
-      possiblePaths.add(path.join(homeDir, '.agentos', 'bin', binDir, platformInfo));
+      possiblePaths.add(
+        path.join(homeDir, '.agentos', 'bin', binDir, platformInfo),
+      );
     }
 
     for (final p in possiblePaths) {
@@ -631,13 +725,21 @@ class EmbeddingService {
     final startDirs = [
       Directory.current.path,
       executableDir,
-      path.normalize(path.join(executableDir, '..', '..', '..', '..', '..', '..', '..')),
+      path.normalize(
+        path.join(executableDir, '..', '..', '..', '..', '..', '..', '..'),
+      ),
     ];
 
     for (final startDir in startDirs) {
       final projectRoot = _findProjectRoot(startDir);
       if (projectRoot != null) {
-        final binPath = path.join(projectRoot, 'assets', 'bin', binDir, platformInfo);
+        final binPath = path.join(
+          projectRoot,
+          'assets',
+          'bin',
+          binDir,
+          platformInfo,
+        );
         if (Directory(binPath).existsSync()) {
           return binPath;
         }
@@ -646,8 +748,23 @@ class EmbeddingService {
 
     final fallbackPaths = [
       path.join(Directory.current.path, 'assets', 'bin', binDir, platformInfo),
-      path.join(Directory.current.path, '..', 'assets', 'bin', binDir, platformInfo),
-      path.join(Directory.current.path, '..', '..', 'assets', 'bin', binDir, platformInfo),
+      path.join(
+        Directory.current.path,
+        '..',
+        'assets',
+        'bin',
+        binDir,
+        platformInfo,
+      ),
+      path.join(
+        Directory.current.path,
+        '..',
+        '..',
+        'assets',
+        'bin',
+        binDir,
+        platformInfo,
+      ),
     ];
 
     for (final p in fallbackPaths) {
@@ -690,16 +807,18 @@ class EmbeddingService {
 
     while (DateTime.now().isBefore(endTime)) {
       try {
-        final response = await http.get(
-          Uri.parse('$baseUrl$healthPath'),
-        ).timeout(const Duration(seconds: 2));
+        final response = await http
+            .get(Uri.parse('$baseUrl$healthPath'))
+            .timeout(const Duration(seconds: 2));
 
         if (response.statusCode == 200 || response.statusCode == 404) {
           _logger.info('服务就绪: $baseUrl (检查 ${retryCount + 1} 次)');
           return true;
         }
       } catch (e) {
-          _logger.fine('服务未就绪: $baseUrl (${e.runtimeType}: $e), 检查 ${retryCount + 1} 次');
+        _logger.fine(
+          '服务未就绪: $baseUrl (${e.runtimeType}: $e), 检查 ${retryCount + 1} 次',
+        );
       }
 
       retryCount++;

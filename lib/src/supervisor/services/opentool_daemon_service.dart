@@ -10,12 +10,7 @@ import '../../i18n/runtime_i18n.dart';
 import '../../logging/app_logger.dart';
 
 /// Opentool Daemon 服务状态
-enum OpentoolDaemonState {
-  stopped,
-  starting,
-  running,
-  error,
-}
+enum OpentoolDaemonState { stopped, starting, running, error }
 
 /// Opentool Daemon 状态信息
 class OpentoolDaemonStatus {
@@ -48,12 +43,13 @@ class OpentoolDaemonStartResult {
 }
 
 /// Opentool Daemon 服务管理器
-/// 
+///
 /// 负责启动、停止和管理 opentool-util-daemon 进程
 /// 端口固定为 19627（通过 config.json 配置）
 class OpentoolDaemonService {
   static OpentoolDaemonService? _instance;
-  static OpentoolDaemonService get instance => _instance ??= OpentoolDaemonService._();
+  static OpentoolDaemonService get instance =>
+      _instance ??= OpentoolDaemonService._();
 
   OpentoolDaemonService._();
 
@@ -62,11 +58,11 @@ class OpentoolDaemonService {
   Process? _daemonProcess;
   bool _isRunning = false;
   String? _daemonPath;
-  
+
   // 固定端口（与 config.json 保持一致）
   static const int defaultPort = 19627;
   final int _currentPort = defaultPort;
-  
+
   final _statusController = StreamController<OpentoolDaemonStatus>.broadcast();
 
   /// 服务状态流
@@ -83,6 +79,9 @@ class OpentoolDaemonService {
 
   /// 启动 Opentool Daemon
   Future<OpentoolDaemonStartResult> startDaemon() async {
+    final adopted = await _adoptExistingDaemonIfReady();
+    if (adopted != null) return adopted;
+
     // 如果已在运行，先停止
     if (_isRunning) {
       await stopDaemon();
@@ -119,18 +118,18 @@ class OpentoolDaemonService {
       String errorMsg = 'portAlreadyInUse'.trParams({'port': '$_currentPort'});
       if (processInfo != null) {
         final (pid, processName) = processInfo;
-        errorMsg += '\n${'portOccupiedBy'.trParams({'name': processName, 'pid': '$pid'})}';
+        errorMsg +=
+            '\n${'portOccupiedBy'.trParams({'name': processName, 'pid': '$pid'})}';
       }
-      return OpentoolDaemonStartResult(
-        success: false,
-        error: errorMsg,
-      );
+      return OpentoolDaemonStartResult(success: false, error: errorMsg);
     }
 
-    _statusController.add(OpentoolDaemonStatus(
-      state: OpentoolDaemonState.starting,
-      message: 'startingOpentoolDaemon'.tr,
-    ));
+    _statusController.add(
+      OpentoolDaemonStatus(
+        state: OpentoolDaemonState.starting,
+        message: 'startingOpentoolDaemon'.tr,
+      ),
+    );
 
     try {
       // 验证执行权限（Unix 系统）
@@ -140,7 +139,7 @@ class OpentoolDaemonService {
         if ((mode & 0x49) == 0) {
           await Process.run('chmod', ['+x', binaryPath]);
         }
-        
+
         // macOS: 移除隔离属性（quarantine + provenance），避免 Gatekeeper 阻止运行
         if (Platform.isMacOS) {
           await Process.run('xattr', ['-cr', binaryPath]);
@@ -150,14 +149,16 @@ class OpentoolDaemonService {
         }
       }
 
-      final workingDir = _daemonPath != null 
-          ? path.dirname(_daemonPath!)  // darwin-arm64/ -> opentool-daemon/
+      final workingDir = _daemonPath != null
+          ? path.dirname(_daemonPath!) // darwin-arm64/ -> opentool-daemon/
           : null;
 
-      final homeDir = Platform.environment['HOME'] ?? 
-                      Platform.environment['USERPROFILE'] ?? 
-                      Directory.current.path;
-      final logDir = RuntimeEnv.serviceLogDir('opentool_daemon') ??
+      final homeDir =
+          Platform.environment['HOME'] ??
+          Platform.environment['USERPROFILE'] ??
+          Directory.current.path;
+      final logDir =
+          RuntimeEnv.serviceLogDir('opentool_daemon') ??
           path.join(homeDir, '.agentos', 'log', 'opentool_daemon');
 
       final autoRestore = await readAutoRestoreSetting();
@@ -190,23 +191,31 @@ class OpentoolDaemonService {
       // 监听进程退出
       _daemonProcess!.exitCode.then((code) {
         _isRunning = false;
-        _statusController.add(OpentoolDaemonStatus(
-          state: OpentoolDaemonState.stopped,
-          message: 'opentoolDaemonStoppedWithCode'.trParams({'code': '$code'}),
-        ));
+        _statusController.add(
+          OpentoolDaemonStatus(
+            state: OpentoolDaemonState.stopped,
+            message: 'opentoolDaemonStoppedWithCode'.trParams({
+              'code': '$code',
+            }),
+          ),
+        );
       });
 
       // 等待服务就绪
-      final ready = await _waitForDaemonReady(timeout: const Duration(seconds: 30));
+      final ready = await _waitForDaemonReady(
+        timeout: const Duration(seconds: 30),
+      );
 
       if (ready) {
         _isRunning = true;
-        _statusController.add(OpentoolDaemonStatus(
-          state: OpentoolDaemonState.running,
-          message: 'opentoolDaemonRunning'.tr,
-          port: _currentPort,
-          pid: _daemonProcess!.pid,
-        ));
+        _statusController.add(
+          OpentoolDaemonStatus(
+            state: OpentoolDaemonState.running,
+            message: 'opentoolDaemonRunning'.tr,
+            port: _currentPort,
+            pid: _daemonProcess!.pid,
+          ),
+        );
 
         return OpentoolDaemonStartResult(
           success: true,
@@ -214,6 +223,13 @@ class OpentoolDaemonService {
           pid: _daemonProcess!.pid,
         );
       } else {
+        _statusController.add(
+          OpentoolDaemonStatus(
+            state: OpentoolDaemonState.error,
+            message: 'serviceStartTimeout'.tr,
+            port: _currentPort,
+          ),
+        );
         await stopDaemon();
         return OpentoolDaemonStartResult(
           success: false,
@@ -221,15 +237,33 @@ class OpentoolDaemonService {
         );
       }
     } catch (e) {
-      _statusController.add(OpentoolDaemonStatus(
-        state: OpentoolDaemonState.error,
-        message: 'serviceStartFailed'.trParams({'error': '$e'}),
-      ));
+      _statusController.add(
+        OpentoolDaemonStatus(
+          state: OpentoolDaemonState.error,
+          message: 'serviceStartFailed'.trParams({'error': '$e'}),
+        ),
+      );
       return OpentoolDaemonStartResult(
         success: false,
         error: 'serviceStartFailed'.trParams({'error': '$e'}),
       );
     }
+  }
+
+  Future<OpentoolDaemonStartResult?> _adoptExistingDaemonIfReady() async {
+    final ready = await _probeDaemonReady();
+    if (!ready) return null;
+    _logger.info('检测到已存在的 opentool daemon 实例，直接接管状态');
+    _daemonProcess = null;
+    _isRunning = true;
+    _statusController.add(
+      OpentoolDaemonStatus(
+        state: OpentoolDaemonState.running,
+        message: 'opentoolDaemonRunning'.tr,
+        port: _currentPort,
+      ),
+    );
+    return OpentoolDaemonStartResult(success: true, port: _currentPort);
   }
 
   /// 停止服务
@@ -252,10 +286,12 @@ class OpentoolDaemonService {
 
     _isRunning = false;
 
-    _statusController.add(OpentoolDaemonStatus(
-      state: OpentoolDaemonState.stopped,
-      message: 'opentoolDaemonStopped'.tr,
-    ));
+    _statusController.add(
+      OpentoolDaemonStatus(
+        state: OpentoolDaemonState.stopped,
+        message: 'opentoolDaemonStopped'.tr,
+      ),
+    );
   }
 
   /// 健康检查
@@ -263,12 +299,23 @@ class OpentoolDaemonService {
     if (!_isRunning) return false;
 
     try {
-      final response = await http.get(
-        Uri.parse('$apiBaseUrl/opentool-daemon/version'),
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .get(Uri.parse('$apiBaseUrl/opentool-daemon/version'))
+          .timeout(const Duration(seconds: 5));
 
       return response.statusCode == 200;
     } catch (e) {
+      return false;
+    }
+  }
+
+  Future<bool> _probeDaemonReady() async {
+    try {
+      final response = await http
+          .get(Uri.parse('$apiBaseUrl/opentool-daemon/version'))
+          .timeout(const Duration(seconds: 2));
+      return response.statusCode == 200;
+    } catch (_) {
       return false;
     }
   }
@@ -348,7 +395,7 @@ class OpentoolDaemonService {
               }
             }
           }
-          
+
           for (final pidStr in pidsToKill) {
             _logger.info('检测到端口 $port 被占用，正在终止进程 PID: $pidStr');
             await Process.run('taskkill', ['/F', '/PID', pidStr]);
@@ -370,7 +417,12 @@ class OpentoolDaemonService {
           final pidStr = result.stdout.toString().trim().split('\n').first;
           final pid = int.tryParse(pidStr);
           if (pid != null) {
-            final psResult = await Process.run('ps', ['-p', pid.toString(), '-o', 'comm=']);
+            final psResult = await Process.run('ps', [
+              '-p',
+              pid.toString(),
+              '-o',
+              'comm=',
+            ]);
             final processName = psResult.stdout.toString().trim();
             return (pid, processName);
           }
@@ -385,10 +437,19 @@ class OpentoolDaemonService {
               if (parts.isNotEmpty) {
                 final pid = int.tryParse(parts.last);
                 if (pid != null) {
-                  final taskResult = await Process.run('tasklist', ['/FI', 'PID eq $pid', '/FO', 'CSV', '/NH']);
+                  final taskResult = await Process.run('tasklist', [
+                    '/FI',
+                    'PID eq $pid',
+                    '/FO',
+                    'CSV',
+                    '/NH',
+                  ]);
                   final taskOutput = taskResult.stdout.toString().trim();
                   if (taskOutput.isNotEmpty) {
-                    final processName = taskOutput.split(',').first.replaceAll('"', '');
+                    final processName = taskOutput
+                        .split(',')
+                        .first
+                        .replaceAll('"', '');
                     return (pid, processName);
                   }
                 }
@@ -418,16 +479,32 @@ class OpentoolDaemonService {
     // 宿主注入的查找根目录（嵌入式部署等，优先级最高）
     if (RuntimeEnv.isBound) {
       for (final root in RuntimeEnv.binSearchPaths) {
-        possiblePaths.add(path.join(root, 'bin', binDir, platformInfo, binaryName));
+        possiblePaths.add(
+          path.join(root, 'bin', binDir, platformInfo, binaryName),
+        );
         possiblePaths.add(path.join(root, binDir, platformInfo, binaryName));
       }
     }
 
     // 打包后的路径
     final executableDir = path.dirname(Platform.resolvedExecutable);
-    possiblePaths.add(path.join(executableDir, 'bin', binDir, platformInfo, binaryName));
-    possiblePaths.add(path.join(executableDir, 'data', 'bin', binDir, platformInfo, binaryName));
-    possiblePaths.add(path.join(executableDir, '..', 'Resources', 'bin', binDir, platformInfo, binaryName));
+    possiblePaths.add(
+      path.join(executableDir, 'bin', binDir, platformInfo, binaryName),
+    );
+    possiblePaths.add(
+      path.join(executableDir, 'data', 'bin', binDir, platformInfo, binaryName),
+    );
+    possiblePaths.add(
+      path.join(
+        executableDir,
+        '..',
+        'Resources',
+        'bin',
+        binDir,
+        platformInfo,
+        binaryName,
+      ),
+    );
 
     // 开发环境路径
     final devBinPath = _findDevBinaryPath(binDir, platformInfo, binaryName);
@@ -436,9 +513,14 @@ class OpentoolDaemonService {
     }
 
     // 用户目录
-    final homeDir = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '';
+    final homeDir =
+        Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        '';
     if (homeDir.isNotEmpty) {
-      possiblePaths.add(path.join(homeDir, '.agentos', 'bin', binDir, platformInfo, binaryName));
+      possiblePaths.add(
+        path.join(homeDir, '.agentos', 'bin', binDir, platformInfo, binaryName),
+      );
     }
 
     for (final p in possiblePaths) {
@@ -487,19 +569,32 @@ class OpentoolDaemonService {
   }
 
   /// 查找开发环境二进制路径
-  String? _findDevBinaryPath(String binDir, String platformInfo, String binaryName) {
+  String? _findDevBinaryPath(
+    String binDir,
+    String platformInfo,
+    String binaryName,
+  ) {
     final executableDir = path.dirname(Platform.resolvedExecutable);
 
     final startDirs = [
       Directory.current.path,
       executableDir,
-      path.normalize(path.join(executableDir, '..', '..', '..', '..', '..', '..', '..')),
+      path.normalize(
+        path.join(executableDir, '..', '..', '..', '..', '..', '..', '..'),
+      ),
     ];
 
     for (final startDir in startDirs) {
       final projectRoot = _findProjectRoot(startDir);
       if (projectRoot != null) {
-        final binPath = path.join(projectRoot, 'assets', 'bin', binDir, platformInfo, binaryName);
+        final binPath = path.join(
+          projectRoot,
+          'assets',
+          'bin',
+          binDir,
+          platformInfo,
+          binaryName,
+        );
         if (File(binPath).existsSync()) {
           return binPath;
         }
@@ -507,9 +602,33 @@ class OpentoolDaemonService {
     }
 
     final fallbackPaths = [
-      path.join(Directory.current.path, 'assets', 'bin', binDir, platformInfo, binaryName),
-      path.join(Directory.current.path, '..', 'assets', 'bin', binDir, platformInfo, binaryName),
-      path.join(Directory.current.path, '..', '..', 'assets', 'bin', binDir, platformInfo, binaryName),
+      path.join(
+        Directory.current.path,
+        'assets',
+        'bin',
+        binDir,
+        platformInfo,
+        binaryName,
+      ),
+      path.join(
+        Directory.current.path,
+        '..',
+        'assets',
+        'bin',
+        binDir,
+        platformInfo,
+        binaryName,
+      ),
+      path.join(
+        Directory.current.path,
+        '..',
+        '..',
+        'assets',
+        'bin',
+        binDir,
+        platformInfo,
+        binaryName,
+      ),
     ];
 
     for (final p in fallbackPaths) {
@@ -549,9 +668,9 @@ class OpentoolDaemonService {
 
     while (DateTime.now().isBefore(endTime)) {
       try {
-        final response = await http.get(
-          Uri.parse('$apiBaseUrl/opentool-daemon/version'),
-        ).timeout(const Duration(seconds: 2));
+        final response = await http
+            .get(Uri.parse('$apiBaseUrl/opentool-daemon/version'))
+            .timeout(const Duration(seconds: 2));
 
         if (response.statusCode == 200) {
           _logger.info('Daemon 已就绪');
@@ -589,7 +708,8 @@ class OpentoolDaemonService {
   }
 
   static String get _settingsPath {
-    final home = Platform.environment['HOME'] ??
+    final home =
+        Platform.environment['HOME'] ??
         Platform.environment['USERPROFILE'] ??
         '';
     return '$home/.agentos/opentool_settings.json';
@@ -640,7 +760,9 @@ class OpentoolDaemonService {
     final executableDir = path.dirname(Platform.resolvedExecutable);
     searchDirs.add(path.join(executableDir, 'bin', serverDir));
     searchDirs.add(path.join(executableDir, 'data', 'bin', serverDir));
-    searchDirs.add(path.join(executableDir, '..', 'Resources', 'bin', serverDir));
+    searchDirs.add(
+      path.join(executableDir, '..', 'Resources', 'bin', serverDir),
+    );
 
     final devPaths = _findDevServerDirs(serverDir);
     searchDirs.addAll(devPaths);
@@ -663,7 +785,9 @@ class OpentoolDaemonService {
     final startDirs = [
       Directory.current.path,
       executableDir,
-      path.normalize(path.join(executableDir, '..', '..', '..', '..', '..', '..', '..')),
+      path.normalize(
+        path.join(executableDir, '..', '..', '..', '..', '..', '..', '..'),
+      ),
     ];
 
     for (final startDir in startDirs) {
@@ -684,4 +808,3 @@ class OpentoolDaemonService {
     return result;
   }
 }
-

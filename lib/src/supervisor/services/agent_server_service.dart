@@ -10,12 +10,7 @@ import '../../i18n/runtime_i18n.dart';
 import '../../logging/app_logger.dart';
 
 /// LiteAgent 服务状态
-enum AgentServerState {
-  stopped,
-  starting,
-  running,
-  error,
-}
+enum AgentServerState { stopped, starting, running, error }
 
 /// LiteAgent 状态信息
 class AgentServerStatus {
@@ -48,12 +43,13 @@ class AgentServerStartResult {
 }
 
 /// LiteAgent 服务管理器
-/// 
+///
 /// 负责启动、停止和管理本地 LiteAgent 进程
 /// 端口固定为 9527（通过 config.json 配置）
 class AgentServerService {
   static AgentServerService? _instance;
-  static AgentServerService get instance => _instance ??= AgentServerService._();
+  static AgentServerService get instance =>
+      _instance ??= AgentServerService._();
 
   AgentServerService._();
 
@@ -62,11 +58,11 @@ class AgentServerService {
   Process? _serverProcess;
   bool _isRunning = false;
   String? _libraryPath;
-  
+
   // 固定端口（与 config.json 保持一致）
   static const int defaultPort = 9527;
   final int _currentPort = defaultPort;
-  
+
   final _statusController = StreamController<AgentServerStatus>.broadcast();
 
   /// 服务状态流
@@ -83,6 +79,9 @@ class AgentServerService {
 
   /// 启动 LiteAgent
   Future<AgentServerStartResult> startServer() async {
+    final adopted = await _adoptExistingServerIfReady();
+    if (adopted != null) return adopted;
+
     // 如果已在运行，先停止
     if (_isRunning) {
       await stopServer();
@@ -108,7 +107,7 @@ class AgentServerService {
 
     // 启动前先清理端口占用（与 lite_player_core 一致）
     await _killProcessUsingPort(_currentPort);
-    
+
     // 等待端口释放
     await Future.delayed(const Duration(milliseconds: 300));
 
@@ -119,18 +118,18 @@ class AgentServerService {
       String errorMsg = 'portAlreadyInUse'.trParams({'port': '$_currentPort'});
       if (processInfo != null) {
         final (pid, processName) = processInfo;
-        errorMsg += '\n${'portOccupiedBy'.trParams({'name': processName, 'pid': '$pid'})}';
+        errorMsg +=
+            '\n${'portOccupiedBy'.trParams({'name': processName, 'pid': '$pid'})}';
       }
-      return AgentServerStartResult(
-        success: false,
-        error: errorMsg,
-      );
+      return AgentServerStartResult(success: false, error: errorMsg);
     }
 
-    _statusController.add(AgentServerStatus(
-      state: AgentServerState.starting,
-      message: 'startingLiteAgent'.tr,
-    ));
+    _statusController.add(
+      AgentServerStatus(
+        state: AgentServerState.starting,
+        message: 'startingLiteAgent'.tr,
+      ),
+    );
 
     try {
       // 验证执行权限（Unix 系统）
@@ -140,7 +139,7 @@ class AgentServerService {
         if ((mode & 0x49) == 0) {
           await Process.run('chmod', ['+x', binaryPath]);
         }
-        
+
         // macOS: 移除隔离属性（quarantine + provenance），避免 Gatekeeper 阻止运行
         if (Platform.isMacOS) {
           final xattrResult = await Process.run('xattr', ['-cr', binaryPath]);
@@ -148,18 +147,25 @@ class AgentServerService {
             _logger.warning('xattr -cr 失败 (binary): ${xattrResult.stderr}');
           }
           if (_libraryPath != null) {
-            final xattrResult2 = await Process.run('xattr', ['-cr', _libraryPath!]);
+            final xattrResult2 = await Process.run('xattr', [
+              '-cr',
+              _libraryPath!,
+            ]);
             if (xattrResult2.exitCode != 0) {
-              _logger.warning('xattr -cr 失败 (libraryPath): ${xattrResult2.stderr}');
+              _logger.warning(
+                'xattr -cr 失败 (libraryPath): ${xattrResult2.stderr}',
+              );
             }
           }
         }
       }
 
-      final homeDir = Platform.environment['HOME'] ?? 
-                      Platform.environment['USERPROFILE'] ?? 
-                      Directory.current.path;
-      final logDir = RuntimeEnv.serviceLogDir('agent_server') ??
+      final homeDir =
+          Platform.environment['HOME'] ??
+          Platform.environment['USERPROFILE'] ??
+          Directory.current.path;
+      final logDir =
+          RuntimeEnv.serviceLogDir('agent_server') ??
           path.join(homeDir, '.agentos', 'log', 'agent_server');
 
       final dataDir = path.join(homeDir, '.agentos', 'data', 'agent_server');
@@ -178,8 +184,8 @@ class AgentServerService {
 
       // 工作目录设置为 agent_server 目录（config.json 所在目录）
       // agent_server 会从 bin/config.json 相对路径加载配置
-      final workingDir = _libraryPath != null 
-          ? path.dirname(_libraryPath!) 
+      final workingDir = _libraryPath != null
+          ? path.dirname(_libraryPath!)
           : null;
 
       _logger.info('启动 agent_server: $binaryPath');
@@ -211,25 +217,31 @@ class AgentServerService {
       _serverProcess!.exitCode.then((code) {
         _logger.warning('agent_server 进程退出, exit code: $code');
         _isRunning = false;
-        _statusController.add(AgentServerStatus(
-          state: AgentServerState.stopped,
-          message: 'liteAgentStoppedWithCode'.trParams({'code': '$code'}),
-        ));
+        _statusController.add(
+          AgentServerStatus(
+            state: AgentServerState.stopped,
+            message: 'liteAgentStoppedWithCode'.trParams({'code': '$code'}),
+          ),
+        );
       });
 
       // 等待服务就绪
       _logger.info('等待 agent_server 就绪 (端口 $_currentPort)...');
-      final ready = await _waitForServerReady(timeout: const Duration(seconds: 30));
+      final ready = await _waitForServerReady(
+        timeout: const Duration(seconds: 30),
+      );
 
       if (ready) {
         _logger.info('agent_server 就绪');
         _isRunning = true;
-        _statusController.add(AgentServerStatus(
-          state: AgentServerState.running,
-          message: 'liteAgentRunning'.tr,
-          port: _currentPort,
-          pid: _serverProcess!.pid,
-        ));
+        _statusController.add(
+          AgentServerStatus(
+            state: AgentServerState.running,
+            message: 'liteAgentRunning'.tr,
+            port: _currentPort,
+            pid: _serverProcess!.pid,
+          ),
+        );
 
         return AgentServerStartResult(
           success: true,
@@ -238,6 +250,13 @@ class AgentServerService {
         );
       } else {
         _logger.severe('agent_server 启动超时 (30s)');
+        _statusController.add(
+          AgentServerStatus(
+            state: AgentServerState.error,
+            message: 'serviceStartTimeout'.tr,
+            port: _currentPort,
+          ),
+        );
         await stopServer();
         return AgentServerStartResult(
           success: false,
@@ -246,10 +265,12 @@ class AgentServerService {
       }
     } catch (e) {
       _logger.severe('agent_server 启动异常: $e');
-      _statusController.add(AgentServerStatus(
-        state: AgentServerState.error,
-        message: 'serviceStartFailed'.trParams({'error': '$e'}),
-      ));
+      _statusController.add(
+        AgentServerStatus(
+          state: AgentServerState.error,
+          message: 'serviceStartFailed'.trParams({'error': '$e'}),
+        ),
+      );
       return AgentServerStartResult(
         success: false,
         error: 'serviceStartFailed'.trParams({'error': '$e'}),
@@ -280,17 +301,17 @@ class AgentServerService {
 
     try {
       // Agent Server 的健康检查端点是 /api/v1/version
-      final response = await http.get(
-        Uri.parse('$apiBaseUrl/api/v1/version'),
-      ).timeout(const Duration(seconds: 5));
+      final response = await http
+          .get(Uri.parse('$apiBaseUrl/api/v1/version'))
+          .timeout(const Duration(seconds: 5));
 
       return response.statusCode == 200;
     } catch (e) {
       // 尝试根路径
       try {
-        final response = await http.get(
-          Uri.parse(apiBaseUrl),
-        ).timeout(const Duration(seconds: 5));
+        final response = await http
+            .get(Uri.parse(apiBaseUrl))
+            .timeout(const Duration(seconds: 5));
         return response.statusCode == 200 || response.statusCode == 404;
       } catch (_) {
         return false;
@@ -396,7 +417,12 @@ class AgentServerService {
           final pidStr = result.stdout.toString().trim().split('\n').first;
           final pid = int.tryParse(pidStr);
           if (pid != null) {
-            final psResult = await Process.run('ps', ['-p', pid.toString(), '-o', 'comm=']);
+            final psResult = await Process.run('ps', [
+              '-p',
+              pid.toString(),
+              '-o',
+              'comm=',
+            ]);
             final processName = psResult.stdout.toString().trim();
             return (pid, processName);
           }
@@ -411,10 +437,19 @@ class AgentServerService {
               if (parts.isNotEmpty) {
                 final pid = int.tryParse(parts.last);
                 if (pid != null) {
-                  final taskResult = await Process.run('tasklist', ['/FI', 'PID eq $pid', '/FO', 'CSV', '/NH']);
+                  final taskResult = await Process.run('tasklist', [
+                    '/FI',
+                    'PID eq $pid',
+                    '/FO',
+                    'CSV',
+                    '/NH',
+                  ]);
                   final taskOutput = taskResult.stdout.toString().trim();
                   if (taskOutput.isNotEmpty) {
-                    final processName = taskOutput.split(',').first.replaceAll('"', '');
+                    final processName = taskOutput
+                        .split(',')
+                        .first
+                        .replaceAll('"', '');
                     return (pid, processName);
                   }
                 }
@@ -427,6 +462,22 @@ class AgentServerService {
       _logger.warning('查找端口占用进程失败: $e');
     }
     return null;
+  }
+
+  Future<AgentServerStartResult?> _adoptExistingServerIfReady() async {
+    final ready = await _probeServerReady();
+    if (!ready) return null;
+    _logger.info('检测到已存在的 agent_server 实例，直接接管状态');
+    _serverProcess = null;
+    _isRunning = true;
+    _statusController.add(
+      AgentServerStatus(
+        state: AgentServerState.running,
+        message: 'liteAgentRunning'.tr,
+        port: _currentPort,
+      ),
+    );
+    return AgentServerStartResult(success: true, port: _currentPort);
   }
 
   /// 查找 LiteAgent 二进制路径
@@ -444,16 +495,32 @@ class AgentServerService {
     // 宿主注入的查找根目录（嵌入式部署等，优先级最高）
     if (RuntimeEnv.isBound) {
       for (final root in RuntimeEnv.binSearchPaths) {
-        possiblePaths.add(path.join(root, 'bin', binDir, platformInfo, binaryName));
+        possiblePaths.add(
+          path.join(root, 'bin', binDir, platformInfo, binaryName),
+        );
         possiblePaths.add(path.join(root, binDir, platformInfo, binaryName));
       }
     }
 
     // 打包后的路径
     final executableDir = path.dirname(Platform.resolvedExecutable);
-    possiblePaths.add(path.join(executableDir, 'bin', binDir, platformInfo, binaryName));
-    possiblePaths.add(path.join(executableDir, 'data', 'bin', binDir, platformInfo, binaryName));
-    possiblePaths.add(path.join(executableDir, '..', 'Resources', 'bin', binDir, platformInfo, binaryName));
+    possiblePaths.add(
+      path.join(executableDir, 'bin', binDir, platformInfo, binaryName),
+    );
+    possiblePaths.add(
+      path.join(executableDir, 'data', 'bin', binDir, platformInfo, binaryName),
+    );
+    possiblePaths.add(
+      path.join(
+        executableDir,
+        '..',
+        'Resources',
+        'bin',
+        binDir,
+        platformInfo,
+        binaryName,
+      ),
+    );
 
     // 开发环境路径
     final devBinPath = _findDevBinaryPath(binDir, platformInfo, binaryName);
@@ -462,9 +529,14 @@ class AgentServerService {
     }
 
     // 用户目录
-    final homeDir = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '';
+    final homeDir =
+        Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        '';
     if (homeDir.isNotEmpty) {
-      possiblePaths.add(path.join(homeDir, '.agentos', 'bin', binDir, platformInfo, binaryName));
+      possiblePaths.add(
+        path.join(homeDir, '.agentos', 'bin', binDir, platformInfo, binaryName),
+      );
     }
 
     for (final p in possiblePaths) {
@@ -511,19 +583,32 @@ class AgentServerService {
   }
 
   /// 查找开发环境二进制路径
-  String? _findDevBinaryPath(String binDir, String platformInfo, String binaryName) {
+  String? _findDevBinaryPath(
+    String binDir,
+    String platformInfo,
+    String binaryName,
+  ) {
     final executableDir = path.dirname(Platform.resolvedExecutable);
 
     final startDirs = [
       Directory.current.path,
       executableDir,
-      path.normalize(path.join(executableDir, '..', '..', '..', '..', '..', '..', '..')),
+      path.normalize(
+        path.join(executableDir, '..', '..', '..', '..', '..', '..', '..'),
+      ),
     ];
 
     for (final startDir in startDirs) {
       final projectRoot = _findProjectRoot(startDir);
       if (projectRoot != null) {
-        final binPath = path.join(projectRoot, 'assets', 'bin', binDir, platformInfo, binaryName);
+        final binPath = path.join(
+          projectRoot,
+          'assets',
+          'bin',
+          binDir,
+          platformInfo,
+          binaryName,
+        );
         if (File(binPath).existsSync()) {
           return binPath;
         }
@@ -531,9 +616,33 @@ class AgentServerService {
     }
 
     final fallbackPaths = [
-      path.join(Directory.current.path, 'assets', 'bin', binDir, platformInfo, binaryName),
-      path.join(Directory.current.path, '..', 'assets', 'bin', binDir, platformInfo, binaryName),
-      path.join(Directory.current.path, '..', '..', 'assets', 'bin', binDir, platformInfo, binaryName),
+      path.join(
+        Directory.current.path,
+        'assets',
+        'bin',
+        binDir,
+        platformInfo,
+        binaryName,
+      ),
+      path.join(
+        Directory.current.path,
+        '..',
+        'assets',
+        'bin',
+        binDir,
+        platformInfo,
+        binaryName,
+      ),
+      path.join(
+        Directory.current.path,
+        '..',
+        '..',
+        'assets',
+        'bin',
+        binDir,
+        platformInfo,
+        binaryName,
+      ),
     ];
 
     for (final p in fallbackPaths) {
@@ -580,18 +689,22 @@ class AgentServerService {
       }
 
       try {
-        final response = await http.get(
-          Uri.parse('$apiBaseUrl/api/v1/version'),
-        ).timeout(const Duration(seconds: 2));
+        final response = await http
+            .get(Uri.parse('$apiBaseUrl/api/v1/version'))
+            .timeout(const Duration(seconds: 2));
 
         if (response.statusCode == 200) {
           _logger.info('agent_server 健康检查通过 (第 ${retryCount + 1} 次)');
           return true;
         }
-        _logger.fine('agent_server 健康检查返回 ${response.statusCode} (第 ${retryCount + 1} 次)');
+        _logger.fine(
+          'agent_server 健康检查返回 ${response.statusCode} (第 ${retryCount + 1} 次)',
+        );
       } catch (e) {
         if (retryCount % 5 == 0) {
-          _logger.fine('agent_server 未就绪: ${e.runtimeType} (第 ${retryCount + 1} 次)');
+          _logger.fine(
+            'agent_server 未就绪: ${e.runtimeType} (第 ${retryCount + 1} 次)',
+          );
         }
       }
 
@@ -601,6 +714,17 @@ class AgentServerService {
 
     _logger.warning('agent_server 健康检查超时，共尝试 $retryCount 次');
     return false;
+  }
+
+  Future<bool> _probeServerReady() async {
+    try {
+      final response = await http
+          .get(Uri.parse('$apiBaseUrl/api/v1/version'))
+          .timeout(const Duration(seconds: 2));
+      return response.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
   }
 
   void _routeProcessLog(String data, {required bool isError}) {
@@ -624,4 +748,3 @@ class AgentServerService {
     _statusController.close();
   }
 }
-

@@ -56,28 +56,40 @@ class ServiceSupervisor {
   Future<bool> initialize({bool? startEmbeddings}) async {
     if (_initialized) return true;
 
-    final embeddingsEnabled = startEmbeddings ??
-        (RuntimeEnv.profile != RuntimeProfile.embedded);
+    final embeddingsEnabled =
+        startEmbeddings ?? (RuntimeEnv.profile != RuntimeProfile.embedded);
 
     // 1. 启动 API Gateway
     final gatewayStarted = await gateway.start();
     if (!gatewayStarted) {
       final failure = gateway.lastStartFailure;
       if (failure?.kind == GatewayStartFailureKind.coreInitError) {
-        _logger.severe(
-            'API Gateway 启动失败: 核心服务初始化错误: ${failure?.error}');
+        _logger.severe('API Gateway 启动失败: 核心服务初始化错误: ${failure?.error}');
       } else {
-        _logger.severe(
-            'API Gateway 启动失败: 端口 ${gateway.currentPort} 被占用且无法释放');
+        _logger.severe('API Gateway 启动失败: 端口 ${gateway.currentPort} 被占用且无法释放');
       }
       return false;
     }
 
     // 按依赖顺序启动服务
     // 2. 启动 Agent Server
-    agentServer.startServer();
+    unawaited(
+      agentServer.startServer().then((result) {
+        if (!result.success) {
+          _logger.warning('LiteAgent 启动失败: ${result.error ?? 'unknown error'}');
+        }
+      }),
+    );
     // 3. 启动 OpenTool Daemon
-    opentoolDaemon.startDaemon();
+    unawaited(
+      opentoolDaemon.startDaemon().then((result) {
+        if (!result.success) {
+          _logger.warning(
+            'OpenTool Daemon 启动失败: ${result.error ?? 'unknown error'}',
+          );
+        }
+      }),
+    );
 
     // 4. 异步启动 Embedding 服务（不阻塞主程序，因为它启动较慢且非核心依赖）
     if (embeddingsEnabled) {
