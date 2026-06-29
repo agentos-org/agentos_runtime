@@ -348,7 +348,9 @@ class RuntimeServiceLocator implements AgentOSServiceLocator {
         ));
       } else if (importedMeta != null) {
         final task = importedMeta.task;
-        final legacyType = _legacyTypeFor(task, false);
+        final vision = importedMeta.inputModalities.contains(Modality.image) ||
+            importedMeta.inputModalities.contains(Modality.video);
+        final legacyType = _legacyTypeFor(task, vision);
         modelList.add(LlmModelInfo(
           id: _generateModelHashId(legacyType, modelId),
           name: modelId,
@@ -367,8 +369,16 @@ class RuntimeServiceLocator implements AgentOSServiceLocator {
           type: legacyType,
           contextWindowSize: ctxSize,
           task: task.name,
-          inputModalities: _defaultInputs(task),
-          outputModalities: _defaultOutputs(task),
+          inputModalities: importedMeta.inputModalities.isNotEmpty
+              ? _modalityValues(importedMeta.inputModalities)
+              : _defaultInputs(task, vision: vision),
+          outputModalities: importedMeta.outputModalities.isNotEmpty
+              ? _modalityValues(importedMeta.outputModalities)
+              : _defaultOutputs(task),
+          vision: vision,
+          stream: importedMeta.capabilities.stream,
+          toolCall: importedMeta.capabilities.toolCall,
+          reasoning: importedMeta.capabilities.reasoning,
         ));
       } else {
         final task = instance.modelType;
@@ -450,8 +460,15 @@ class RuntimeServiceLocator implements AgentOSServiceLocator {
             type: asrLegacyType,
             contextWindowSize: whisperCtxSize,
             task: ModelTask.asr.name,
-            inputModalities: _defaultInputs(ModelTask.asr),
-            outputModalities: _defaultOutputs(ModelTask.asr),
+            inputModalities: importedMeta.inputModalities.isNotEmpty
+                ? _modalityValues(importedMeta.inputModalities)
+                : _defaultInputs(ModelTask.asr),
+            outputModalities: importedMeta.outputModalities.isNotEmpty
+                ? _modalityValues(importedMeta.outputModalities)
+                : _defaultOutputs(ModelTask.asr),
+            stream: importedMeta.capabilities.stream,
+            toolCall: importedMeta.capabilities.toolCall,
+            reasoning: importedMeta.capabilities.reasoning,
           ));
         } else {
           modelList.add(LlmModelInfo(
@@ -528,8 +545,15 @@ class RuntimeServiceLocator implements AgentOSServiceLocator {
             repoId: '',
             type: ttsLegacyType,
             task: ModelTask.tts.name,
-            inputModalities: _defaultInputs(ModelTask.tts),
-            outputModalities: _defaultOutputs(ModelTask.tts),
+            inputModalities: importedMeta.inputModalities.isNotEmpty
+                ? _modalityValues(importedMeta.inputModalities)
+                : _defaultInputs(ModelTask.tts),
+            outputModalities: importedMeta.outputModalities.isNotEmpty
+                ? _modalityValues(importedMeta.outputModalities)
+                : _defaultOutputs(ModelTask.tts),
+            stream: importedMeta.capabilities.stream,
+            toolCall: importedMeta.capabilities.toolCall,
+            reasoning: importedMeta.capabilities.reasoning,
           ));
         } else {
           modelList.add(LlmModelInfo(
