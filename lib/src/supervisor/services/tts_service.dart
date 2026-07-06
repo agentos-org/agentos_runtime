@@ -37,6 +37,9 @@ class TtsServiceInstance {
 
   String? get currentModelId => _currentModelId;
 
+  /// 当前子进程 PID（未运行时为 null），供监控/资源采样使用
+  int? get pid => _serverProcess?.pid;
+
   String get apiBaseUrl => 'http://127.0.0.1:$_currentPort';
 
   Future<TtsStartResult> startServer({
@@ -592,6 +595,9 @@ class TtsService {
   String? get runningModelId => _serviceInstance?.currentModelId;
 
   int? get currentPort => _serviceInstance?.currentPort;
+
+  /// 当前子进程 PID（未运行时为 null），供监控/资源采样使用
+  int? get pid => _serviceInstance?.pid;
 
   String? get apiBaseUrl => _serviceInstance?.apiBaseUrl;
 

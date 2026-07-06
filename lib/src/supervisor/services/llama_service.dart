@@ -64,6 +64,9 @@ class LlamaServiceInstance {
   /// 当前模型 ID
   String? get currentModelId => _currentModelId;
 
+  /// 当前子进程 PID（未运行时为 null），供监控/资源采样使用
+  int? get pid => _serverProcess?.pid;
+
   /// API 基础地址
   String get apiBaseUrl => 'http://127.0.0.1:$_currentPort';
 

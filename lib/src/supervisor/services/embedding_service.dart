@@ -87,6 +87,12 @@ class EmbeddingService {
   /// Chroma 服务端口
   int get chromaPort => _chromaPort;
 
+  /// Embedding 子进程 PID（未运行时为 null），供监控/资源采样使用
+  int? get embeddingPid => _embeddingProcess?.pid;
+
+  /// Chroma 子进程 PID（未运行时为 null），供监控/资源采样使用
+  int? get chromaPid => _chromaProcess?.pid;
+
   /// Embedding API 基础地址
   String get apiBaseUrl => 'http://127.0.0.1:$_embeddingPort';
 
@@ -830,10 +836,9 @@ class EmbeddingService {
   }
 
   void _routeProcessLog(String data, {required bool isError}) {
-    if (!kDebugMode) {
-      if (isError) _logger.warning(data);
-      return;
-    }
+    // 逐行路由子进程输出：正常输出记为 FINE、错误输出记为 WARNING，
+    // 供活动监视器按级别筛选（此前非调试构建会直接丢弃正常输出，
+    // 导致 liteagent / opentool / 嵌入 等分类收不到应有日志）。
     for (final line in data.split('\n')) {
       final trimmed = line.trim();
       if (trimmed.isEmpty) continue;
