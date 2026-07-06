@@ -653,20 +653,22 @@ class ModelRepository {
 
   /// 获取 vocoder 文件路径（TTS 模型）
   ///
-  /// 优先按 [vocoderUrl] 解析出的原始文件名查找（内置 TTS 模型流程）；
-  /// 找不到时回退到导入约定 `$modelId-vocoder.gguf`（用户通过导入对话框
-  /// 手动指定 vocoder 时使用该命名）。两者均找不到则返回 null。
+  /// 优先按模型专属命名 `$modelId-vocoder.gguf` 查找（下载与导入统一使用
+  /// 该命名，避免多个 TTS 模型共享同一个按 URL 命名的文件，导致并发下载
+  /// 写坏文件或删除模型时误删他人正在使用的 vocoder）；找不到时回退到
+  /// [vocoderUrl] 解析出的原始文件名（兼容旧版本下载的共享文件）。
+  /// 两者均找不到则返回 null。
   Future<String?> getVocoderPath(String modelId, {String? vocoderUrl}) async {
     final modelsDir = await getModelsDirectory();
+
+    final modelBased = path.join(modelsDir, '$modelId-vocoder.gguf');
+    if (await File(modelBased).exists()) return modelBased;
 
     if (vocoderUrl != null && vocoderUrl.isNotEmpty) {
       final originalName = _fileNameFromUrl(vocoderUrl);
       final urlBased = path.join(modelsDir, originalName);
       if (await File(urlBased).exists()) return urlBased;
     }
-
-    final importedBased = path.join(modelsDir, '$modelId-vocoder.gguf');
-    if (await File(importedBased).exists()) return importedBased;
 
     return null;
   }
@@ -873,11 +875,14 @@ class ModelRepository {
     }
 
     // 主模型（+mmproj）下载成功后，连续下载 vocoder（TTS 模型）
-    if (hasVocoder) {
+    // 已存在可用 vocoder（本模型专属文件或旧版共享文件）时跳过下载，
+    // 避免重复下载覆盖其他模型正在使用的文件
+    if (hasVocoder &&
+        await getVocoderPath(modelId, vocoderUrl: vocoderUrl) == null) {
       onStatus?.call('downloadingVocoderStatus'.tr);
 
-      final vocoderFileName = _fileNameFromUrl(vocoderUrl);
-      final vocoderFilePath = path.join(modelsDir, vocoderFileName);
+      // 按模型专属命名保存，避免多个 TTS 模型共享同一文件产生下载/删除冲突
+      final vocoderFilePath = path.join(modelsDir, '$modelId-vocoder.gguf');
 
       final vocoderTaskId = '$modelId-vocoder';
       final vocoderTask = DownloadTask(
@@ -959,13 +964,16 @@ class ModelRepository {
     void Function(String status)? onStatus,
     void Function(DownloadState state)? onStateChanged,
   }) async {
-    final modelsDir = await getModelsDirectory();
-    final vocoderFileName = _fileNameFromUrl(vocoderUrl);
-    final vocoderFilePath = path.join(modelsDir, vocoderFileName);
-
-    if (await File(vocoderFilePath).exists()) {
-      return DownloadResult(success: true, filePath: vocoderFilePath);
+    // 已存在可用 vocoder（本模型专属文件或旧版共享文件）则直接返回
+    final existingVocoder =
+        await getVocoderPath(modelId, vocoderUrl: vocoderUrl);
+    if (existingVocoder != null) {
+      return DownloadResult(success: true, filePath: existingVocoder);
     }
+
+    final modelsDir = await getModelsDirectory();
+    // 按模型专属命名保存，避免多个 TTS 模型共享同一文件产生下载/删除冲突
+    final vocoderFilePath = path.join(modelsDir, '$modelId-vocoder.gguf');
 
     onStatus?.call('downloadingVocoderStatus'.tr);
 
@@ -1139,10 +1147,11 @@ class ModelRepository {
     // 如果主模型（+mmproj）下载成功且需要下载 vocoder
     if (hasVocoder) {
       final modelsDir = await getModelsDirectory();
-      final vocoderFileName = _fileNameFromUrl(vocoderUrl);
-      final vocoderFilePath = path.join(modelsDir, vocoderFileName);
+      // 按模型专属命名保存，避免多个 TTS 模型共享同一文件产生下载/删除冲突
+      final vocoderFilePath = path.join(modelsDir, '$modelId-vocoder.gguf');
 
-      if (!await File(vocoderFilePath).exists()) {
+      // 已存在可用 vocoder（本模型专属文件或旧版共享文件）时跳过下载
+      if (await getVocoderPath(modelId, vocoderUrl: vocoderUrl) == null) {
         onStatus?.call('downloadingVocoderStatus'.tr);
 
         final vocoderTask = DownloadTask(
@@ -1377,15 +1386,42 @@ class ModelRepository {
       }
 
       // 删除关联的 vocoder 文件（TTS 模型）
-      final vocoderPath = await getVocoderPath(modelId, vocoderUrl: vocoderUrl);
-      if (vocoderPath != null) {
-        await File(vocoderPath).delete();
+      // 模型专属命名的文件可直接删除；旧版共享命名（URL 原始文件名）的
+      // 文件可能被其他已下载的 TTS 模型引用，仅在无其他引用时删除
+      final modelsDir = await getModelsDirectory();
+      final ownVocoder = File(path.join(modelsDir, '$modelId-vocoder.gguf'));
+      if (await ownVocoder.exists()) {
+        await ownVocoder.delete();
       }
-      
+      if (vocoderUrl != null && vocoderUrl.isNotEmpty) {
+        final sharedVocoder =
+            File(path.join(modelsDir, _fileNameFromUrl(vocoderUrl)));
+        if (await sharedVocoder.exists() &&
+            !await _isVocoderSharedByOthers(modelId, vocoderUrl)) {
+          await sharedVocoder.delete();
+        }
+      }
+
       return true;
     } catch (e) {
       return false;
     }
+  }
+
+  /// 检查除 [excludeModelId] 外，是否还有其他已下载的内置模型引用
+  /// 同一个按 URL 命名的 vocoder 文件（旧版共享文件的删除保护）
+  Future<bool> _isVocoderSharedByOthers(
+      String excludeModelId, String vocoderUrl) async {
+    final fileName = _fileNameFromUrl(vocoderUrl);
+    final builtinModels = await getBuiltinModels();
+    for (final model in builtinModels) {
+      if (model.id == excludeModelId) continue;
+      final url = model.vocoderUrl;
+      if (url == null || url.isEmpty) continue;
+      if (_fileNameFromUrl(url) != fileName) continue;
+      if (await isModelDownloaded(model.id)) return true;
+    }
+    return false;
   }
 
   /// 获取模型文件大小（人类可读格式）
