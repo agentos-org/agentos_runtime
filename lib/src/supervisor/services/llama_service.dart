@@ -268,6 +268,10 @@ class LlamaServiceInstance {
         }
       }
 
+      _logger.info(
+        '[${modelType.displayName}] 启动 llama-server: $binaryPath ${args.join(' ')}',
+      );
+
       _serverProcess = await Process.start(
         binaryPath,
         args,
@@ -388,6 +392,10 @@ class LlamaServiceInstance {
         );
       } else if (outcome.kind == _StartupKind.exited) {
         final rawReason = ServerFailureExtractor.extract(_recentStderr);
+        _logger.severe(
+          '[${modelType.displayName}] 服务启动失败：进程提前退出 (exit code: ${outcome.exitCode})，最近输出:\n'
+          '${_recentStderr.isEmpty ? '(无输出)' : _recentStderr.join()}',
+        );
         _recentStderr.clear();
         await stopServer();
         if (rawReason != null) {
@@ -407,6 +415,10 @@ class LlamaServiceInstance {
       } else {
         // timeout
         final rawReason = ServerFailureExtractor.extract(_recentStderr);
+        _logger.severe(
+          '[${modelType.displayName}] 服务启动超时，最近输出:\n'
+          '${_recentStderr.isEmpty ? '(无输出)' : _recentStderr.join()}',
+        );
         _recentStderr.clear();
         await stopServer();
         if (rawReason != null) {
@@ -422,6 +434,7 @@ class LlamaServiceInstance {
         );
       }
     } catch (e) {
+      _logger.severe('[${modelType.displayName}] 服务启动异常: $e');
       _statusController.add(LlamaServerStatus(
         state: LlamaServerState.error,
         message: 'serviceStartFailed'.trParams({'error': '$e'}),

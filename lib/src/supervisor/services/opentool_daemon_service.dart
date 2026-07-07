@@ -81,9 +81,6 @@ class OpentoolDaemonService {
 
   /// 启动 Opentool Daemon
   Future<OpentoolDaemonStartResult> startDaemon() async {
-    final adopted = await _adoptExistingDaemonIfReady();
-    if (adopted != null) return adopted;
-
     // 如果已在运行，先停止
     if (_isRunning) {
       await stopDaemon();
@@ -252,22 +249,6 @@ class OpentoolDaemonService {
     }
   }
 
-  Future<OpentoolDaemonStartResult?> _adoptExistingDaemonIfReady() async {
-    final ready = await _probeDaemonReady();
-    if (!ready) return null;
-    _logger.info('检测到已存在的 opentool daemon 实例，直接接管状态');
-    _daemonProcess = null;
-    _isRunning = true;
-    _statusController.add(
-      OpentoolDaemonStatus(
-        state: OpentoolDaemonState.running,
-        message: 'opentoolDaemonRunning'.tr,
-        port: _currentPort,
-      ),
-    );
-    return OpentoolDaemonStartResult(success: true, port: _currentPort);
-  }
-
   /// 停止服务
   Future<void> stopDaemon() async {
     // 1. 如果有自己启动的进程，先停止它
@@ -307,17 +288,6 @@ class OpentoolDaemonService {
 
       return response.statusCode == 200;
     } catch (e) {
-      return false;
-    }
-  }
-
-  Future<bool> _probeDaemonReady() async {
-    try {
-      final response = await http
-          .get(Uri.parse('$apiBaseUrl/opentool-daemon/version'))
-          .timeout(const Duration(seconds: 2));
-      return response.statusCode == 200;
-    } catch (_) {
       return false;
     }
   }

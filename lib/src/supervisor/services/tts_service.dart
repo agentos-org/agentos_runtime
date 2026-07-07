@@ -154,6 +154,8 @@ class TtsServiceInstance {
         environment['LD_LIBRARY_PATH'] = _libraryPath!;
       }
 
+      _logger.info('启动 qwen3-tts-server: $binaryPath ${args.join(' ')}');
+
       _serverProcess = await Process.start(
         binaryPath,
         args,
@@ -166,7 +168,10 @@ class TtsServiceInstance {
       _currentModelPath = modelPath;
       _currentModelId = modelId;
 
+      // stdout 也纳入失败原因捕获缓冲：部分二进制把错误打印到 stdout，
+      // 若只依赖 stderr，启动失败时可能既无 UI 原因也无日志可查
       _serverProcess!.stdout.transform(utf8.decoder).listen((data) {
+        _captureStderr(data);
         _logger.fine(data);
       });
 
@@ -215,6 +220,10 @@ class TtsServiceInstance {
         );
       } else if (outcome.kind == _TStartupKind.exited) {
         final rawReason = ServerFailureExtractor.extract(_recentStderr);
+        _logger.severe(
+          'TTS 服务启动失败：进程提前退出 (exit code: ${outcome.exitCode})，最近输出:\n'
+          '${_recentStderr.isEmpty ? '(无输出)' : _recentStderr.join()}',
+        );
         _recentStderr.clear();
         await stopServer();
         if (rawReason != null) {
@@ -234,6 +243,10 @@ class TtsServiceInstance {
       } else {
         // timeout
         final rawReason = ServerFailureExtractor.extract(_recentStderr);
+        _logger.severe(
+          'TTS 服务启动超时，最近输出:\n'
+          '${_recentStderr.isEmpty ? '(无输出)' : _recentStderr.join()}',
+        );
         _recentStderr.clear();
         await stopServer();
         if (rawReason != null) {
@@ -249,6 +262,7 @@ class TtsServiceInstance {
         );
       }
     } catch (e) {
+      _logger.severe('TTS 服务启动异常: $e');
       _statusController.add(TtsServerStatus(
         state: TtsServerState.error,
         message: 'serviceStartFailed'.trParams({'error': '$e'}),

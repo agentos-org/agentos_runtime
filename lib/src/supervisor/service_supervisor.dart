@@ -73,23 +73,9 @@ class ServiceSupervisor {
 
     // 按依赖顺序启动服务
     // 2. 启动 Agent Server
-    unawaited(
-      agentServer.startServer().then((result) {
-        if (!result.success) {
-          _logger.warning('LiteAgent 启动失败: ${result.error ?? 'unknown error'}');
-        }
-      }),
-    );
+    agentServer.startServer();
     // 3. 启动 OpenTool Daemon
-    unawaited(
-      opentoolDaemon.startDaemon().then((result) {
-        if (!result.success) {
-          _logger.warning(
-            'OpenTool Daemon 启动失败: ${result.error ?? 'unknown error'}',
-          );
-        }
-      }),
-    );
+    opentoolDaemon.startDaemon();
 
     // 4. 异步启动 Embedding 服务（不阻塞主程序，因为它启动较慢且非核心依赖）
     if (embeddingsEnabled) {

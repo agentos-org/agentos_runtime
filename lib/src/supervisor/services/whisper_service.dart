@@ -190,6 +190,8 @@ class WhisperServiceInstance {
         environment['LD_LIBRARY_PATH'] = _libraryPath!;
       }
 
+      _logger.info('启动 whisper-server: $binaryPath ${args.join(' ')}');
+
       _serverProcess = await Process.start(
         binaryPath,
         args,
@@ -254,6 +256,10 @@ class WhisperServiceInstance {
         );
       } else if (outcome.kind == _WStartupKind.exited) {
         final rawReason = ServerFailureExtractor.extract(_recentStderr);
+        _logger.severe(
+          'Whisper 服务启动失败：进程提前退出 (exit code: ${outcome.exitCode})，最近输出:\n'
+          '${_recentStderr.isEmpty ? '(无输出)' : _recentStderr.join()}',
+        );
         _recentStderr.clear();
         await stopServer();
         if (rawReason != null) {
@@ -273,6 +279,10 @@ class WhisperServiceInstance {
       } else {
         // timeout
         final rawReason = ServerFailureExtractor.extract(_recentStderr);
+        _logger.severe(
+          'Whisper 服务启动超时，最近输出:\n'
+          '${_recentStderr.isEmpty ? '(无输出)' : _recentStderr.join()}',
+        );
         _recentStderr.clear();
         await stopServer();
         if (rawReason != null) {
@@ -288,6 +298,7 @@ class WhisperServiceInstance {
         );
       }
     } catch (e) {
+      _logger.severe('Whisper 服务启动异常: $e');
       _statusController.add(WhisperServerStatus(
         state: WhisperServerState.error,
         message: 'serviceStartFailed'.trParams({'error': '$e'}),

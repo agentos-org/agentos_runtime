@@ -116,9 +116,6 @@ class EmbeddingService {
 
   /// 启动 Embedding 服务
   Future<EmbeddingServiceStartResult> startService() async {
-    final adopted = await _adoptExistingServiceIfReady();
-    if (adopted != null) return adopted;
-
     if (_isStarting) {
       return EmbeddingServiceStartResult(
         success: false,
@@ -431,47 +428,6 @@ class EmbeddingService {
 
       return response.statusCode == 200 || response.statusCode == 404;
     } catch (e) {
-      return false;
-    }
-  }
-
-  Future<EmbeddingServiceStartResult?> _adoptExistingServiceIfReady() async {
-    final chromaReady = await _probeServiceReady(
-      chromaBaseUrl,
-      '/api/v2/heartbeat',
-    );
-    final embeddingReady = await _probeServiceReady(apiBaseUrl, '/api/version');
-    if (!chromaReady || !embeddingReady) return null;
-
-    _logger.info('检测到已存在的 embedding/chroma 实例，直接接管状态');
-    _chromaProcess = null;
-    _embeddingProcess = null;
-    _isStarting = false;
-    _isRunning = true;
-    _emitStatus(
-      EmbeddingServiceStatus(
-        state: EmbeddingServiceState.running,
-        message: 'embeddingServiceRunning'.tr,
-        embeddingPort: _embeddingPort,
-        chromaPort: _chromaPort,
-      ),
-    );
-    return EmbeddingServiceStartResult(
-      success: true,
-      embeddingPort: _embeddingPort,
-      chromaPort: _chromaPort,
-    );
-  }
-
-  Future<bool> _probeServiceReady(String baseUrl, String healthPath) async {
-    try {
-      final response = await http
-          .get(Uri.parse('$baseUrl$healthPath'))
-          .timeout(const Duration(seconds: 2));
-      return response.statusCode == 200 ||
-          response.statusCode == 204 ||
-          response.statusCode == 404;
-    } catch (_) {
       return false;
     }
   }

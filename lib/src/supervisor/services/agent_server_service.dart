@@ -81,9 +81,6 @@ class AgentServerService {
 
   /// 启动 LiteAgent
   Future<AgentServerStartResult> startServer() async {
-    final adopted = await _adoptExistingServerIfReady();
-    if (adopted != null) return adopted;
-
     // 如果已在运行，先停止
     if (_isRunning) {
       await stopServer();
@@ -466,22 +463,6 @@ class AgentServerService {
     return null;
   }
 
-  Future<AgentServerStartResult?> _adoptExistingServerIfReady() async {
-    final ready = await _probeServerReady();
-    if (!ready) return null;
-    _logger.info('检测到已存在的 agent_server 实例，直接接管状态');
-    _serverProcess = null;
-    _isRunning = true;
-    _statusController.add(
-      AgentServerStatus(
-        state: AgentServerState.running,
-        message: 'liteAgentRunning'.tr,
-        port: _currentPort,
-      ),
-    );
-    return AgentServerStartResult(success: true, port: _currentPort);
-  }
-
   /// 查找 LiteAgent 二进制路径
   Future<String?> _findBinaryPath() async {
     final platformInfo = _detectPlatform();
@@ -716,17 +697,6 @@ class AgentServerService {
 
     _logger.warning('agent_server 健康检查超时，共尝试 $retryCount 次');
     return false;
-  }
-
-  Future<bool> _probeServerReady() async {
-    try {
-      final response = await http
-          .get(Uri.parse('$apiBaseUrl/api/v1/version'))
-          .timeout(const Duration(seconds: 2));
-      return response.statusCode == 200;
-    } catch (_) {
-      return false;
-    }
   }
 
   void _routeProcessLog(String data, {required bool isError}) {
