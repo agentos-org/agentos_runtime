@@ -8,6 +8,7 @@ import 'package:path/path.dart' as path;
 import '../../host/runtime_host.dart';
 import '../../i18n/runtime_i18n.dart';
 import '../../logging/app_logger.dart';
+import '../../model/model_repository.dart' show ModelTask;
 import '../../system/system_info_service.dart';
 import '../process_registry.dart';
 import 'server_failure_extractor.dart';
@@ -18,8 +19,7 @@ class TtsServiceInstance {
   static final Logger _logger = AppLogger.ttsService;
 
   Process? _serverProcess;
-  /// 固定端口：52400（与 ModelTask.tts 一致）
-  int _currentPort = 52400;
+  int _currentPort = 0;
   String? _currentModelPath;
   String? _currentModelId;
   bool _isRunning = false;
@@ -83,19 +83,14 @@ class TtsServiceInstance {
     if (port != null) {
       _currentPort = port;
     } else {
-      final availablePort = await _checkPortAvailable();
+      final availablePort = await _findAvailablePort();
       if (availablePort == null) {
-        final processInfo = await _findProcessOnPort(52400);
-        String errorMsg = 'portAlreadyInUse'.trParams({'port': '52400'});
-        if (processInfo != null) {
-          final (pid, processName) = processInfo;
-          errorMsg += '\n${'portOccupiedBy'.trParams({'name': processName, 'pid': '$pid'})}';
-        } else {
-          errorMsg += '\n${'pleaseClosePortProgram'.tr}';
-        }
         return TtsStartResult(
           success: false,
-          error: errorMsg,
+          error: 'noAvailablePortInRange'.trParams({
+            'start': '${ModelTask.tts.portBase}',
+            'end': '${ModelTask.tts.portRangeEnd}',
+          }),
         );
       }
       _currentPort = availablePort;
@@ -320,25 +315,18 @@ class TtsServiceInstance {
     }
   }
 
-  Future<int?> _checkPortAvailable() async {
-    const port = 52400;
+  Future<int?> _findAvailablePort() async {
+    final startPort = ModelTask.tts.portBase;
+    final endPort = ModelTask.tts.portRangeEnd;
 
-    if (await _isPortAvailable(port)) {
-      return port;
-    }
-
-    _logger.info('端口 $port 被占用，尝试释放...');
-
-    final killed = await _tryKillProcessOnPort(port);
-    if (killed) {
-      await Future.delayed(const Duration(milliseconds: 500));
-
+    for (int port = startPort; port <= endPort; port++) {
       if (await _isPortAvailable(port)) {
-        _logger.info('端口 $port 已成功释放');
+        _logger.fine('为 TTS 服务分配端口: $port');
         return port;
       }
     }
 
+    _logger.warning('端口范围 $startPort-$endPort 内无可用端口');
     return null;
   }
 
@@ -348,87 +336,6 @@ class TtsServiceInstance {
       await socket.close();
       return true;
     } catch (e) {
-      return false;
-    }
-  }
-
-  Future<(int, String)?> _findProcessOnPort(int port) async {
-    try {
-      if (Platform.isMacOS || Platform.isLinux) {
-        final result = await Process.run('lsof', ['-i', ':$port', '-t']);
-        if (result.exitCode == 0) {
-          final pidStr = result.stdout.toString().trim().split('\n').first;
-          final pid = int.tryParse(pidStr);
-          if (pid != null) {
-            final psResult = await Process.run('ps', ['-p', pid.toString(), '-o', 'comm=']);
-            final processName = psResult.stdout.toString().trim();
-            return (pid, processName);
-          }
-        }
-      } else if (Platform.isWindows) {
-        final result = await Process.run('netstat', ['-ano']);
-        if (result.exitCode == 0) {
-          final lines = result.stdout.toString().split('\n');
-          for (final line in lines) {
-            if (line.contains(':$port') && line.contains('LISTENING')) {
-              final parts = line.trim().split(RegExp(r'\s+'));
-              if (parts.isNotEmpty) {
-                final pid = int.tryParse(parts.last);
-                if (pid != null) {
-                  final taskResult = await Process.run('tasklist', ['/FI', 'PID eq $pid', '/FO', 'CSV', '/NH']);
-                  final taskOutput = taskResult.stdout.toString().trim();
-                  if (taskOutput.isNotEmpty) {
-                    final processName = taskOutput.split(',').first.replaceAll('"', '');
-                    return (pid, processName);
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    } catch (e) {
-      _logger.warning('查找端口占用进程失败: $e');
-    }
-    return null;
-  }
-
-  Future<bool> _tryKillProcessOnPort(int port) async {
-    final processInfo = await _findProcessOnPort(port);
-    if (processInfo == null) {
-      return false;
-    }
-
-    final (pid, processName) = processInfo;
-    final lowerName = processName.toLowerCase();
-
-    final isOurProcess = lowerName.contains('llama-server') ||
-        lowerName.contains('llama_server') ||
-        lowerName.contains('qwen3-tts-server') ||
-        lowerName.contains('qwen3_tts_server') ||
-        lowerName.contains('qwen3-tts');
-
-    if (!isOurProcess) {
-      _logger.warning('端口 $port 被其他程序占用: $processName (PID: $pid)');
-      return false;
-    }
-
-    _logger.info('发现残留进程: $processName (PID: $pid)，正在终止...');
-
-    try {
-      if (Platform.isWindows) {
-        await Process.run('taskkill', ['/F', '/PID', pid.toString()]);
-      } else {
-        Process.killPid(pid, ProcessSignal.sigterm);
-        await Future.delayed(const Duration(milliseconds: 300));
-
-        try {
-          Process.killPid(pid, ProcessSignal.sigkill);
-        } catch (_) {}
-      }
-      return true;
-    } catch (e) {
-      _logger.severe('终止进程失败: $e');
       return false;
     }
   }

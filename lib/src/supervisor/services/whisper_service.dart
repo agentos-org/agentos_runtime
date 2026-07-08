@@ -9,6 +9,7 @@ import 'package:path/path.dart' as path;
 import '../../host/runtime_host.dart';
 import '../../i18n/runtime_i18n.dart';
 import '../../logging/app_logger.dart';
+import '../../model/model_repository.dart' show ModelTask;
 import '../../system/system_info_service.dart';
 import '../process_registry.dart';
 import 'server_failure_extractor.dart';
@@ -19,8 +20,7 @@ class WhisperServiceInstance {
   static final Logger _logger = AppLogger.whisperService;
   
   Process? _serverProcess;
-  /// 固定端口：52050（与 ModelTask.asr 一致）
-  int _currentPort = 52050;
+  int _currentPort = 0;
   String? _currentModelPath;
   String? _currentModelId;
   bool _isRunning = false;
@@ -92,25 +92,17 @@ class WhisperServiceInstance {
       );
     }
 
-    // 使用固定端口（或指定端口）
     if (port != null) {
       _currentPort = port;
     } else {
-      // 检查固定端口是否可用（会自动尝试释放残留进程）
-      final availablePort = await _checkPortAvailable();
+      final availablePort = await _findAvailablePort();
       if (availablePort == null) {
-        // 获取占用进程信息，提供更详细的错误提示
-        final processInfo = await _findProcessOnPort(52050);
-        String errorMsg = 'portAlreadyInUse'.trParams({'port': '52050'});
-        if (processInfo != null) {
-          final (pid, processName) = processInfo;
-          errorMsg += '\n${'portOccupiedBy'.trParams({'name': processName, 'pid': '$pid'})}';
-        } else {
-          errorMsg += '\n${'pleaseClosePortProgram'.tr}';
-        }
         return WhisperStartResult(
           success: false,
-          error: errorMsg,
+          error: 'noAvailablePortInRange'.trParams({
+            'start': '${ModelTask.asr.portBase}',
+            'end': '${ModelTask.asr.portRangeEnd}',
+          }),
         );
       }
       _currentPort = availablePort;
@@ -467,139 +459,27 @@ class WhisperServiceInstance {
     }
   }
 
-  /// 检查固定端口是否可用，如果被占用则尝试释放
-  /// 
-  /// Whisper 服务使用固定端口 52050，便于本地和局域网访问
-  /// 如果端口被本应用的残留进程占用，会自动尝试终止
-  /// 返回: 端口号（可用）或 null（不可用且无法释放）
-  Future<int?> _checkPortAvailable() async {
-    const port = 52050; // 与 ModelTask.asr.defaultPort 一致
-    
-    // 首先检查端口是否可用
-    if (await _isPortAvailable(port)) {
-      return port;
-    }
-    
-    // 端口被占用，尝试查找并终止占用进程
-    _logger.info('端口 $port 被占用，尝试释放...');
-    
-    final killed = await _tryKillProcessOnPort(port);
-    if (killed) {
-      // 等待进程完全退出
-      await Future.delayed(const Duration(milliseconds: 500));
-      
-      // 再次检查端口是否可用
+  Future<int?> _findAvailablePort() async {
+    final startPort = ModelTask.asr.portBase;
+    final endPort = ModelTask.asr.portRangeEnd;
+
+    for (int port = startPort; port <= endPort; port++) {
       if (await _isPortAvailable(port)) {
-        _logger.info('端口 $port 已成功释放');
+        _logger.fine('为 Whisper 服务分配端口: $port');
         return port;
       }
     }
-    
-    // 无法释放端口
+
+    _logger.warning('端口范围 $startPort-$endPort 内无可用端口');
     return null;
   }
-  
-  /// 检查端口是否可用
+
   Future<bool> _isPortAvailable(int port) async {
     try {
       final socket = await ServerSocket.bind('127.0.0.1', port);
       await socket.close();
       return true;
     } catch (e) {
-      return false;
-    }
-  }
-  
-  /// 查找占用指定端口的进程信息
-  /// 返回: (pid, processName) 或 null
-  Future<(int, String)?> _findProcessOnPort(int port) async {
-    try {
-      if (Platform.isMacOS || Platform.isLinux) {
-        // 使用 lsof 查找占用端口的进程
-        final result = await Process.run('lsof', ['-i', ':$port', '-t']);
-        if (result.exitCode == 0) {
-          final pidStr = result.stdout.toString().trim().split('\n').first;
-          final pid = int.tryParse(pidStr);
-          if (pid != null) {
-            // 获取进程名
-            final psResult = await Process.run('ps', ['-p', pid.toString(), '-o', 'comm=']);
-            final processName = psResult.stdout.toString().trim();
-            return (pid, processName);
-          }
-        }
-      } else if (Platform.isWindows) {
-        // Windows 使用 netstat
-        final result = await Process.run('netstat', ['-ano']);
-        if (result.exitCode == 0) {
-          final lines = result.stdout.toString().split('\n');
-          for (final line in lines) {
-            if (line.contains(':$port') && line.contains('LISTENING')) {
-              final parts = line.trim().split(RegExp(r'\s+'));
-              if (parts.isNotEmpty) {
-                final pid = int.tryParse(parts.last);
-                if (pid != null) {
-                  // 获取进程名
-                  final taskResult = await Process.run('tasklist', ['/FI', 'PID eq $pid', '/FO', 'CSV', '/NH']);
-                  final taskOutput = taskResult.stdout.toString().trim();
-                  if (taskOutput.isNotEmpty) {
-                    final processName = taskOutput.split(',').first.replaceAll('"', '');
-                    return (pid, processName);
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    } catch (e) {
-      _logger.warning('查找端口占用进程失败: $e');
-    }
-    return null;
-  }
-  
-  /// 尝试终止占用端口的进程
-  /// 只终止本应用的残留进程（llama-server, whisper-server）
-  /// 返回: 是否成功终止
-  Future<bool> _tryKillProcessOnPort(int port) async {
-    final processInfo = await _findProcessOnPort(port);
-    if (processInfo == null) {
-      return false;
-    }
-    
-    final (pid, processName) = processInfo;
-    final lowerName = processName.toLowerCase();
-    
-    // 只终止本应用的服务进程
-    final isOurProcess = lowerName.contains('llama-server') || 
-                         lowerName.contains('llama_server') ||
-                         lowerName.contains('whisper-server') ||
-                         lowerName.contains('whisper_server');
-    
-    if (!isOurProcess) {
-      _logger.warning('端口 $port 被其他程序占用: $processName (PID: $pid)');
-      return false;
-    }
-    
-    _logger.info('发现残留进程: $processName (PID: $pid)，正在终止...');
-    
-    try {
-      if (Platform.isWindows) {
-        await Process.run('taskkill', ['/F', '/PID', pid.toString()]);
-      } else {
-        // 先尝试 SIGTERM
-        Process.killPid(pid, ProcessSignal.sigterm);
-        await Future.delayed(const Duration(milliseconds: 300));
-        
-        // 如果还在运行，使用 SIGKILL
-        try {
-          Process.killPid(pid, ProcessSignal.sigkill);
-        } catch (_) {
-          // 进程可能已经退出
-        }
-      }
-      return true;
-    } catch (e) {
-      _logger.severe('终止进程失败: $e');
       return false;
     }
   }
