@@ -264,8 +264,18 @@ class RuntimeServiceLocator implements AgentOSServiceLocator {
         continue llamaFallback;
 
       case ApiConfig.serviceLlmTts:
-        if (TtsService.instance.isRunning) {
-          return TtsService.instance.currentPort;
+        final ttsInstances = TtsService.instance.runningInstances;
+        if (ttsInstances.isNotEmpty) {
+          if (modelId != null && modelId.isNotEmpty) {
+            final matched = ttsInstances
+                .where((i) =>
+                    i.currentModelId != null &&
+                    _generateModelHashId('textToSpeech', i.currentModelId!) ==
+                        modelId)
+                .firstOrNull;
+            if (matched != null) return matched.currentPort;
+          }
+          return ttsInstances.first.currentPort;
         }
         return null;
 
@@ -495,87 +505,87 @@ class RuntimeServiceLocator implements AgentOSServiceLocator {
       }
     }
 
-    // 获取 TtsService 的运行状态
-    final ttsService = TtsService.instance;
-    if (ttsService.isRunning) {
-      final modelId = ttsService.runningModelId;
-      if (modelId != null) {
-        final builtinModel =
-            builtinModels.where((m) => m.id == modelId).firstOrNull;
-        final importedMeta = importedModelsMeta[modelId];
+    // 获取 TtsService 的所有运行实例
+    final ttsInstances = TtsService.instance.runningInstances;
+    for (final ttsInstance in ttsInstances) {
+      final modelId = ttsInstance.currentModelId;
+      if (modelId == null) continue;
 
-        const ttsLegacyType = 'textToSpeech';
-        if (builtinModel != null) {
-          modelList.add(LlmModelInfo(
-            id: _generateModelHashId(ttsLegacyType, builtinModel.id),
-            name: builtinModel.name,
-            alias: '',
-            provider: ModelProvider.openai,
-            description: builtinModel.description,
-            parameters: builtinModel.parameters,
-            paramsB: builtinModel.paramsB,
-            quantization: builtinModel.quantization,
-            sizeGB: builtinModel.sizeGB,
-            minRAMGB: builtinModel.minRAMGB,
-            downloadUrl: builtinModel.downloadUrl,
-            tags: const [],
-            repoId: builtinModel.repoId ?? '',
-            type: ttsLegacyType,
-            task: ModelTask.tts.name,
-            inputModalities: _modalityValues(builtinModel.inputModalities),
-            outputModalities: _modalityValues(builtinModel.outputModalities),
-            stream: builtinModel.capabilities.stream,
-            toolCall: builtinModel.capabilities.toolCall,
-            reasoning: builtinModel.capabilities.reasoning,
-          ));
-        } else if (importedMeta != null) {
-          modelList.add(LlmModelInfo(
-            id: _generateModelHashId(ttsLegacyType, modelId),
-            name: modelId,
-            alias: '',
-            provider: ModelProvider.openai,
-            description: 'imported text to speech model',
-            parameters: '',
-            paramsB: 0,
-            quantization: '',
-            sizeGB: importedMeta.sizeBytes / (1024 * 1024 * 1024),
-            minRAMGB: 0,
-            downloadUrl: '',
-            tags: const [ttsLegacyType],
-            repoId: '',
-            type: ttsLegacyType,
-            task: ModelTask.tts.name,
-            inputModalities: importedMeta.inputModalities.isNotEmpty
-                ? _modalityValues(importedMeta.inputModalities)
-                : _defaultInputs(ModelTask.tts),
-            outputModalities: importedMeta.outputModalities.isNotEmpty
-                ? _modalityValues(importedMeta.outputModalities)
-                : _defaultOutputs(ModelTask.tts),
-            stream: importedMeta.capabilities.stream,
-            toolCall: importedMeta.capabilities.toolCall,
-            reasoning: importedMeta.capabilities.reasoning,
-          ));
-        } else {
-          modelList.add(LlmModelInfo(
-            id: _generateModelHashId(ttsLegacyType, modelId),
-            name: modelId,
-            alias: '',
-            provider: ModelProvider.openai,
-            description: 'text to speech model',
-            parameters: '',
-            paramsB: 0,
-            quantization: '',
-            sizeGB: 0,
-            minRAMGB: 0,
-            downloadUrl: '',
-            tags: const [ttsLegacyType],
-            repoId: '',
-            type: ttsLegacyType,
-            task: ModelTask.tts.name,
-            inputModalities: _defaultInputs(ModelTask.tts),
-            outputModalities: _defaultOutputs(ModelTask.tts),
-          ));
-        }
+      final builtinModel =
+          builtinModels.where((m) => m.id == modelId).firstOrNull;
+      final importedMeta = importedModelsMeta[modelId];
+
+      const ttsLegacyType = 'textToSpeech';
+      if (builtinModel != null) {
+        modelList.add(LlmModelInfo(
+          id: _generateModelHashId(ttsLegacyType, builtinModel.id),
+          name: builtinModel.name,
+          alias: '',
+          provider: ModelProvider.openai,
+          description: builtinModel.description,
+          parameters: builtinModel.parameters,
+          paramsB: builtinModel.paramsB,
+          quantization: builtinModel.quantization,
+          sizeGB: builtinModel.sizeGB,
+          minRAMGB: builtinModel.minRAMGB,
+          downloadUrl: builtinModel.downloadUrl,
+          tags: const [],
+          repoId: builtinModel.repoId ?? '',
+          type: ttsLegacyType,
+          task: ModelTask.tts.name,
+          inputModalities: _modalityValues(builtinModel.inputModalities),
+          outputModalities: _modalityValues(builtinModel.outputModalities),
+          stream: builtinModel.capabilities.stream,
+          toolCall: builtinModel.capabilities.toolCall,
+          reasoning: builtinModel.capabilities.reasoning,
+        ));
+      } else if (importedMeta != null) {
+        modelList.add(LlmModelInfo(
+          id: _generateModelHashId(ttsLegacyType, modelId),
+          name: modelId,
+          alias: '',
+          provider: ModelProvider.openai,
+          description: 'imported text to speech model',
+          parameters: '',
+          paramsB: 0,
+          quantization: '',
+          sizeGB: importedMeta.sizeBytes / (1024 * 1024 * 1024),
+          minRAMGB: 0,
+          downloadUrl: '',
+          tags: const [ttsLegacyType],
+          repoId: '',
+          type: ttsLegacyType,
+          task: ModelTask.tts.name,
+          inputModalities: importedMeta.inputModalities.isNotEmpty
+              ? _modalityValues(importedMeta.inputModalities)
+              : _defaultInputs(ModelTask.tts),
+          outputModalities: importedMeta.outputModalities.isNotEmpty
+              ? _modalityValues(importedMeta.outputModalities)
+              : _defaultOutputs(ModelTask.tts),
+          stream: importedMeta.capabilities.stream,
+          toolCall: importedMeta.capabilities.toolCall,
+          reasoning: importedMeta.capabilities.reasoning,
+        ));
+      } else {
+        modelList.add(LlmModelInfo(
+          id: _generateModelHashId(ttsLegacyType, modelId),
+          name: modelId,
+          alias: '',
+          provider: ModelProvider.openai,
+          description: 'text to speech model',
+          parameters: '',
+          paramsB: 0,
+          quantization: '',
+          sizeGB: 0,
+          minRAMGB: 0,
+          downloadUrl: '',
+          tags: const [ttsLegacyType],
+          repoId: '',
+          type: ttsLegacyType,
+          task: ModelTask.tts.name,
+          inputModalities: _defaultInputs(ModelTask.tts),
+          outputModalities: _defaultOutputs(ModelTask.tts),
+        ));
       }
     }
 

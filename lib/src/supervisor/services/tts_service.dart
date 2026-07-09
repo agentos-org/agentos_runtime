@@ -51,7 +51,11 @@ class TtsServiceInstance {
     int threads = 0,
   }) async {
     if (_isRunning) {
-      await stopServer();
+      return TtsStartResult(
+        success: true,
+        port: _currentPort,
+        pid: _serverProcess?.pid,
+      );
     }
 
     final modelFile = File(modelPath);
@@ -497,30 +501,49 @@ class TtsServiceInstance {
 
 /// TTS 服务管理器（单例）
 /// 管理 qwen3-tts-server 进程的启动、停止和生命周期
+/// 支持按模型 ID 管理多个服务实例，允许不同 TTS 模型同时运行
 class TtsService {
   static TtsService? _instance;
   static TtsService get instance => _instance ??= TtsService._();
 
   TtsService._();
 
-  TtsServiceInstance? _serviceInstance;
+  /// 按模型 ID 管理的服务实例
+  final Map<String, TtsServiceInstance> _instances = {};
 
   final _statusController = StreamController<TtsServerStatus>.broadcast();
 
   Stream<TtsServerStatus> get statusStream => _statusController.stream;
 
-  TtsServiceInstance? get serviceInstance => _serviceInstance;
+  /// 是否有任何 TTS 实例在运行
+  bool get isRunning => _instances.values.any((i) => i.isRunning);
 
-  bool get isRunning => _serviceInstance?.isRunning ?? false;
+  /// 兼容旧接口: 返回第一个运行中实例的 modelId
+  String? get runningModelId =>
+      _instances.values.where((i) => i.isRunning).firstOrNull?.currentModelId;
 
-  String? get runningModelId => _serviceInstance?.currentModelId;
+  /// 兼容旧接口: 返回第一个运行中实例的端口
+  int? get currentPort =>
+      _instances.values.where((i) => i.isRunning).firstOrNull?.currentPort;
 
-  int? get currentPort => _serviceInstance?.currentPort;
+  /// 兼容旧接口: 返回第一个运行中实例的 PID
+  int? get pid =>
+      _instances.values.where((i) => i.isRunning).firstOrNull?.pid;
 
-  /// 当前子进程 PID（未运行时为 null），供监控/资源采样使用
-  int? get pid => _serviceInstance?.pid;
+  /// 兼容旧接口: 返回第一个运行中实例的 API 基础地址
+  String? get apiBaseUrl =>
+      _instances.values.where((i) => i.isRunning).firstOrNull?.apiBaseUrl;
 
-  String? get apiBaseUrl => _serviceInstance?.apiBaseUrl;
+  /// 获取所有正在运行的服务实例
+  List<TtsServiceInstance> get runningInstances =>
+      _instances.values.where((i) => i.isRunning).toList();
+
+  /// 获取指定模型 ID 的服务实例
+  TtsServiceInstance? getInstance(String modelId) => _instances[modelId];
+
+  /// 检查指定模型是否在运行
+  bool isModelRunning(String modelId) =>
+      _instances[modelId]?.isRunning ?? false;
 
   Future<TtsStartResult> startServer({
     required String modelPath,
@@ -530,13 +553,23 @@ class TtsService {
     int? port,
     int threads = 0,
   }) async {
-    _serviceInstance ??= TtsServiceInstance();
+    final existing = _instances[modelId];
+    if (existing != null && existing.isRunning) {
+      return TtsStartResult(
+        success: true,
+        port: existing.currentPort,
+        pid: existing.pid,
+      );
+    }
 
-    _serviceInstance!.statusStream.listen((status) {
+    final instance = TtsServiceInstance();
+    _instances[modelId] = instance;
+
+    instance.statusStream.listen((status) {
       _statusController.add(status);
     });
 
-    return _serviceInstance!.startServer(
+    return instance.startServer(
       modelPath: modelPath,
       modelId: modelId,
       vocoderPath: vocoderPath,
@@ -546,21 +579,42 @@ class TtsService {
     );
   }
 
+  /// 停止指定模型的 TTS 服务
+  Future<void> stopServerByModelId(String modelId) async {
+    final instance = _instances[modelId];
+    if (instance != null) {
+      await instance.stopServer();
+      _instances.remove(modelId);
+    }
+  }
+
+  /// 停止所有 TTS 服务（兼容旧接口）
   Future<void> stopServer() async {
-    if (_serviceInstance != null) {
-      await _serviceInstance!.stopServer();
+    final allModelIds = _instances.keys.toList();
+    for (final modelId in allModelIds) {
+      await stopServerByModelId(modelId);
     }
   }
 
   Future<bool> healthCheck() async {
-    return _serviceInstance?.healthCheck() ?? Future.value(false);
+    final running = runningInstances;
+    if (running.isEmpty) return false;
+    return running.first.healthCheck();
+  }
+
+  /// 按模型 ID 健康检查
+  Future<bool> healthCheckByModelId(String modelId) async {
+    final instance = _instances[modelId];
+    return instance?.healthCheck() ?? Future.value(false);
   }
 
   void dispose() {
     stopServer();
     _statusController.close();
-    _serviceInstance?.dispose();
-    _serviceInstance = null;
+    for (final instance in _instances.values) {
+      instance.dispose();
+    }
+    _instances.clear();
   }
 }
 

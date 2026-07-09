@@ -372,9 +372,9 @@ class ModelStore {
     if (WhisperService.instance.isRunning && whisperId != null) {
       ids.add(whisperId);
     }
-    final ttsId = TtsService.instance.runningModelId;
-    if (TtsService.instance.isRunning && ttsId != null) {
-      ids.add(ttsId);
+    for (final instance in TtsService.instance.runningInstances) {
+      final id = instance.currentModelId;
+      if (id != null) ids.add(id);
     }
     return ids;
   }
@@ -393,10 +393,10 @@ class ModelStore {
         whisperPort != null) {
       ports[whisperId] = whisperPort;
     }
-    final ttsId = TtsService.instance.runningModelId;
-    final ttsPort = TtsService.instance.currentPort;
-    if (TtsService.instance.isRunning && ttsId != null && ttsPort != null) {
-      ports[ttsId] = ttsPort;
+    for (final instance in TtsService.instance.runningInstances) {
+      final id = instance.currentModelId;
+      final port = instance.currentPort;
+      if (id != null && port > 0) ports[id] = port;
     }
     return ports;
   }
@@ -646,9 +646,8 @@ class ModelStore {
     if (WhisperService.instance.isRunning &&
         WhisperService.instance.runningModelId == modelId) {
       await WhisperService.instance.stopServer();
-    } else if (TtsService.instance.isRunning &&
-        TtsService.instance.runningModelId == modelId) {
-      await TtsService.instance.stopServer();
+    } else if (TtsService.instance.isModelRunning(modelId)) {
+      await TtsService.instance.stopServerByModelId(modelId);
     } else {
       await LlamaService.instance.stopServerByModelId(modelId);
     }
