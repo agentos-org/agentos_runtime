@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' as io;
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
@@ -331,7 +332,7 @@ class AgentServerService {
           }
 
           final pids = output.split('\n').where((s) => s.isNotEmpty).toSet();
-          final selfPid = pid;
+          final selfPid = io.pid;
           for (final pidStr in pids) {
             final targetPid = int.tryParse(pidStr);
             if (targetPid != null) {
@@ -358,7 +359,7 @@ class AgentServerService {
         if (result.exitCode == 0) {
           final lines = result.stdout.toString().split('\n');
           final pidsToKill = <String>{};
-          final selfPid = pid.toString();
+          final selfPid = io.pid.toString();
           for (final line in lines) {
             if (line.contains(':$port') && line.contains('LISTENING')) {
               final parts = line.trim().split(RegExp(r'\s+'));
