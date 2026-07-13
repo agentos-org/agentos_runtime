@@ -1525,7 +1525,7 @@ class ModelRepository {
   /// [task] 任务类型
   /// [customName] 自定义模型 ID（可选，默认根据文件名推导）
   /// [displayName] 显示名（默认空字符串，回退到模型 ID）
-  /// [alias] API 别名（默认空字符串，回退到模型 ID）
+  /// [alias] API 别名（默认空字符串，未填写时保持为空）
   /// [inputModalities] / [outputModalities] / [capabilities] 完整模型结构字段
   /// [mmprojSourcePath] 可选：VLM / 多模态嵌入 mmproj 源文件路径
   /// [vocoderSourcePath] 可选：TTS 模型的声码器源文件路径

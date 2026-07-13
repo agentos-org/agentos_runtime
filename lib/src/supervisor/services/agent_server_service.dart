@@ -147,13 +147,20 @@ class AgentServerService {
             _logger.warning('xattr -cr 失败 (binary): ${xattrResult.stderr}');
           }
           if (_libraryPath != null) {
+            final quarantineRoot =
+                path.basename(_libraryPath!) == 'bin' &&
+                    Directory(
+                      path.join(path.dirname(_libraryPath!), 'lib'),
+                    ).existsSync()
+                ? path.dirname(_libraryPath!)
+                : _libraryPath!;
             final xattrResult2 = await Process.run('xattr', [
               '-cr',
-              _libraryPath!,
+              quarantineRoot,
             ]);
             if (xattrResult2.exitCode != 0) {
               _logger.warning(
-                'xattr -cr 失败 (libraryPath): ${xattrResult2.stderr}',
+                'xattr -cr 失败 (bundle/libraryPath): ${xattrResult2.stderr}',
               );
             }
           }
@@ -480,6 +487,20 @@ class AgentServerService {
     if (RuntimeEnv.isBound) {
       for (final root in RuntimeEnv.binSearchPaths) {
         possiblePaths.add(
+          path.join(
+            root,
+            'bin',
+            binDir,
+            platformInfo,
+            'bundle',
+            'bin',
+            binaryName,
+          ),
+        );
+        possiblePaths.add(
+          path.join(root, binDir, platformInfo, 'bundle', 'bin', binaryName),
+        );
+        possiblePaths.add(
           path.join(root, 'bin', binDir, platformInfo, binaryName),
         );
         possiblePaths.add(path.join(root, binDir, platformInfo, binaryName));
@@ -488,6 +509,42 @@ class AgentServerService {
 
     // 打包后的路径
     final executableDir = path.dirname(Platform.resolvedExecutable);
+    possiblePaths.add(
+      path.join(
+        executableDir,
+        'bin',
+        binDir,
+        platformInfo,
+        'bundle',
+        'bin',
+        binaryName,
+      ),
+    );
+    possiblePaths.add(
+      path.join(
+        executableDir,
+        'data',
+        'bin',
+        binDir,
+        platformInfo,
+        'bundle',
+        'bin',
+        binaryName,
+      ),
+    );
+    possiblePaths.add(
+      path.join(
+        executableDir,
+        '..',
+        'Resources',
+        'bin',
+        binDir,
+        platformInfo,
+        'bundle',
+        'bin',
+        binaryName,
+      ),
+    );
     possiblePaths.add(
       path.join(executableDir, 'bin', binDir, platformInfo, binaryName),
     );
@@ -519,6 +576,18 @@ class AgentServerService {
         '';
     if (homeDir.isNotEmpty) {
       possiblePaths.add(
+        path.join(
+          homeDir,
+          '.agentos',
+          'bin',
+          binDir,
+          platformInfo,
+          'bundle',
+          'bin',
+          binaryName,
+        ),
+      );
+      possiblePaths.add(
         path.join(homeDir, '.agentos', 'bin', binDir, platformInfo, binaryName),
       );
     }
@@ -527,6 +596,18 @@ class AgentServerService {
       final normalizedPath = path.normalize(p);
       final file = File(normalizedPath);
       if (await file.exists()) {
+        if (normalizedPath.contains(
+          '${path.separator}bundle${path.separator}bin${path.separator}',
+        )) {
+          final bundleDir = path.dirname(path.dirname(normalizedPath));
+          final nativeLibraryDir = Directory(path.join(bundleDir, 'lib'));
+          if (!await nativeLibraryDir.exists()) {
+            _logger.warning(
+              '忽略不完整的 agent_server CLI bundle（缺少 lib）: $bundleDir',
+            );
+            continue;
+          }
+        }
         _libraryPath = path.dirname(normalizedPath);
         return normalizedPath;
       }
@@ -585,6 +666,19 @@ class AgentServerService {
     for (final startDir in startDirs) {
       final projectRoot = _findProjectRoot(startDir);
       if (projectRoot != null) {
+        final bundleBinPath = path.join(
+          projectRoot,
+          'assets',
+          'bin',
+          binDir,
+          platformInfo,
+          'bundle',
+          'bin',
+          binaryName,
+        );
+        if (File(bundleBinPath).existsSync()) {
+          return bundleBinPath;
+        }
         final binPath = path.join(
           projectRoot,
           'assets',
@@ -600,6 +694,16 @@ class AgentServerService {
     }
 
     final fallbackPaths = [
+      path.join(
+        Directory.current.path,
+        'assets',
+        'bin',
+        binDir,
+        platformInfo,
+        'bundle',
+        'bin',
+        binaryName,
+      ),
       path.join(
         Directory.current.path,
         'assets',

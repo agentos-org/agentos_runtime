@@ -364,7 +364,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator {
         modelList.add(LlmModelInfo(
           id: _generateModelHashId(legacyType, modelId),
           name: modelId,
-          alias: '',
+          alias: importedMeta.alias,
           // 本地导入模型同样通过 llama.cpp server OpenAI 兼容端点
           provider: ModelProvider.openai,
           description: 'imported ${task.name} model',
@@ -456,7 +456,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator {
           modelList.add(LlmModelInfo(
             id: _generateModelHashId(asrLegacyType, modelId),
             name: modelId,
-            alias: '',
+            alias: importedMeta.alias,
             provider: ModelProvider.openai,
             description: 'imported audio text to text model',
             parameters: '',
@@ -543,7 +543,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator {
         modelList.add(LlmModelInfo(
           id: _generateModelHashId(ttsLegacyType, modelId),
           name: modelId,
-          alias: '',
+          alias: importedMeta.alias,
           provider: ModelProvider.openai,
           description: 'imported text to speech model',
           parameters: '',
