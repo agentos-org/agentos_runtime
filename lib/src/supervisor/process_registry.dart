@@ -385,21 +385,22 @@ class ProcessRegistry {
     return cleanedCount;
   }
 
-  /// 检查进程是否监听本应用的端口范围
+  /// 检查进程是否监听已注册的端口或首选端口
   Future<bool> _isProcessInOurPortRange(int pid) async {
     try {
       if (Platform.isMacOS || Platform.isLinux) {
-        // 使用 lsof 查找进程监听的端口
         final result = await Process.run('lsof', ['-i', '-P', '-n', '-p', pid.toString()]);
         if (result.exitCode == 0) {
           final output = result.stdout.toString();
-          
-          // 检查所有模型类型的端口范围
-          for (final modelType in ModelTask.values) {
-            for (int port = modelType.portBase; port <= modelType.portRangeEnd; port++) {
-              if (output.contains(':$port')) {
-                return true;
-              }
+
+          // 收集需要检查的端口：已注册端口 + 首选端口
+          final portsToCheck = <int>{
+            for (final r in _records.values) r.port,
+            for (final t in ModelTask.values) t.preferredPort,
+          };
+          for (final port in portsToCheck) {
+            if (output.contains(':$port')) {
+              return true;
             }
           }
         }

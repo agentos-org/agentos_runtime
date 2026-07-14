@@ -24,7 +24,7 @@ import '../logging/app_logger.dart';
 /// - asr：语音识别（Audio → Text）
 /// - tts：语音合成（Text → Audio）
 ///
-/// 每种任务有固定的服务端口范围（100 个端口），便于本地与局域网访问。
+/// 每种任务有一个首选端口，启动时优先尝试；若被占用则由 OS 随机分配可用端口。
 enum ModelTask {
   chat('Chat', '对话', 52100),
   embedding('Embedding', '向量嵌入', 52200),
@@ -34,13 +34,10 @@ enum ModelTask {
   final String displayName;
   final String displayNameCN;
 
-  /// 端口范围起点（每种任务可用 100 个端口）
-  final int portBase;
+  /// 首选端口（优先尝试，被占用时回退 OS 随机分配）
+  final int preferredPort;
 
-  const ModelTask(this.displayName, this.displayNameCN, this.portBase);
-
-  /// 端口范围（每种任务 100 个端口）
-  int get portRangeEnd => portBase + 99;
+  const ModelTask(this.displayName, this.displayNameCN, this.preferredPort);
 
   /// 根据当前语言环境返回本地化的任务名称
   String get localizedDisplayName {

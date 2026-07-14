@@ -99,10 +99,7 @@ class WhisperServiceInstance {
       if (availablePort == null) {
         return WhisperStartResult(
           success: false,
-          error: 'noAvailablePortInRange'.trParams({
-            'start': '${ModelTask.asr.portBase}',
-            'end': '${ModelTask.asr.portRangeEnd}',
-          }),
+          error: 'noAvailablePort'.tr,
         );
       }
       _currentPort = availablePort;
@@ -459,22 +456,28 @@ class WhisperServiceInstance {
     }
   }
 
+  /// 查找可用端口：优先使用首选端口，被占用时由 OS 随机分配
   Future<int?> _findAvailablePort() async {
-    final startPort = ModelTask.asr.portBase;
-    final endPort = ModelTask.asr.portRangeEnd;
-
-    for (int port = startPort; port <= endPort; port++) {
-      if (await _isPortAvailable(port)) {
-        _logger.fine('为 Whisper 服务分配端口: $port');
-        return port;
-      }
+    final preferred = ModelTask.asr.preferredPort;
+    if (await _tryBindPort(preferred)) {
+      _logger.fine('为 Whisper 服务分配首选端口: $preferred');
+      return preferred;
     }
 
-    _logger.warning('端口范围 $startPort-$endPort 内无可用端口');
-    return null;
+    _logger.fine('首选端口 $preferred 不可用，由 OS 自动分配');
+    try {
+      final socket = await ServerSocket.bind('127.0.0.1', 0);
+      final port = socket.port;
+      await socket.close();
+      _logger.fine('为 Whisper 服务分配 OS 端口: $port');
+      return port;
+    } catch (e) {
+      _logger.warning('无法分配可用端口: $e');
+      return null;
+    }
   }
 
-  Future<bool> _isPortAvailable(int port) async {
+  Future<bool> _tryBindPort(int port) async {
     try {
       final socket = await ServerSocket.bind('127.0.0.1', port);
       await socket.close();

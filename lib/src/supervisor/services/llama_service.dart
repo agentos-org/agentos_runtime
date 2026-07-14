@@ -155,12 +155,11 @@ class LlamaServiceInstance {
     if (port != null) {
       _currentPort = port;
     } else {
-      // 在该类型的端口范围内查找可用端口
       final availablePort = await _findAvailablePort();
       if (availablePort == null) {
         return LlamaStartResult(
           success: false,
-          error: 'noAvailablePortInRange'.trParams({'start': '${modelType.portBase}', 'end': '${modelType.portRangeEnd}'}),
+          error: 'noAvailablePort'.tr,
         );
       }
       _currentPort = availablePort;
@@ -267,10 +266,6 @@ class LlamaServiceInstance {
           environment['LD_LIBRARY_PATH'] = _libraryPath!;
         }
       }
-
-      _logger.info(
-        '[${modelType.displayName}] 启动 llama-server: $binaryPath ${args.join(' ')}',
-      );
 
       _serverProcess = await Process.start(
         binaryPath,
@@ -560,27 +555,29 @@ class LlamaServiceInstance {
     }
   }
 
-  /// 在该类型的端口范围内查找可用端口
-  /// 
-  /// 从 portBase 开始，依次尝试直到找到可用端口
-  /// 返回: 可用端口号或 null（范围内无可用端口）
+  /// 查找可用端口：优先使用首选端口，被占用时由 OS 随机分配
   Future<int?> _findAvailablePort() async {
-    final startPort = modelType.portBase;
-    final endPort = modelType.portRangeEnd;
-    
-    for (int port = startPort; port <= endPort; port++) {
-      if (await _isPortAvailable(port)) {
-        _logger.fine('为 ${modelType.displayNameCN} 分配端口: $port');
-        return port;
-      }
+    final preferred = modelType.preferredPort;
+    if (await _tryBindPort(preferred)) {
+      _logger.fine('为 ${modelType.displayNameCN} 分配首选端口: $preferred');
+      return preferred;
     }
-    
-    _logger.warning('端口范围 $startPort-$endPort 内无可用端口');
-    return null;
+
+    _logger.fine('首选端口 $preferred 不可用，由 OS 自动分配');
+    try {
+      final socket = await ServerSocket.bind('127.0.0.1', 0);
+      final port = socket.port;
+      await socket.close();
+      _logger.fine('为 ${modelType.displayNameCN} 分配 OS 端口: $port');
+      return port;
+    } catch (e) {
+      _logger.warning('无法分配可用端口: $e');
+      return null;
+    }
   }
-  
-  /// 检查端口是否可用
-  Future<bool> _isPortAvailable(int port) async {
+
+  /// 尝试绑定指定端口，成功立即释放并返回 true
+  Future<bool> _tryBindPort(int port) async {
     try {
       final socket = await ServerSocket.bind('127.0.0.1', port);
       await socket.close();
