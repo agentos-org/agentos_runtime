@@ -480,7 +480,9 @@ class GatewayHost {
     if (kernelService == null) return;
 
     final apps = await _appCatalog.getAppInfoList();
-    final presets = apps.map(_buildAppPresetOpenSpec).toList(growable: false);
+
+    // 临时注释，等待App转发消息开放后再重新开放
+    final List<PresetOpenSpec> presets = []; // apps.map(_buildAppPresetOpenSpec).toList(growable: false);
     await kernelService.setPresetOpenSpecList(presets);
     _logger.info('$source 已同步 ${presets.length} 个 app preset 到 Kernel');
   }
