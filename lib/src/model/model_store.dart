@@ -131,6 +131,12 @@ class ModelStore {
   List<RemoteModelRecord> _customRemoteModels = const [];
   bool _remoteLoaded = false;
 
+  /// Gateway 注入的 Kernel 服务配置同步入口。
+  ///
+  /// 本地 embedding 启停会显式等待它，避免操作完成后 Kernel 仍指向
+  /// 已停止的本地端口。Gateway 停止时会清除此回调。
+  Future<void> Function(String source)? kernelServicesSync;
+
   /// 远端模型变更通知（GatewayHost 订阅以同步 kernel）
   Stream<void> get remoteModelsChanged => _remoteModelsChangedController.stream;
 
@@ -637,12 +643,17 @@ class ModelStore {
       contextSize: ctxSize,
     );
     if (result.success) await _recordLastRunModel(modelId);
+    if (result.success && task == ModelTask.embedding) {
+      await kernelServicesSync?.call('本地 embedding 模型启动');
+    }
     return ModelStartResult(
         success: result.success, error: result.error, port: result.port);
   }
 
   /// 停止模型
   Future<void> stopModel(String modelId) async {
+    final llamaInstance = LlamaService.instance.getInstance(modelId);
+    final wasEmbedding = llamaInstance?.modelType == ModelTask.embedding;
     if (WhisperService.instance.isRunning &&
         WhisperService.instance.runningModelId == modelId) {
       await WhisperService.instance.stopServer();
@@ -652,6 +663,9 @@ class ModelStore {
       await LlamaService.instance.stopServerByModelId(modelId);
     }
     await _removeLastRunModel(modelId);
+    if (wasEmbedding) {
+      await kernelServicesSync?.call('本地 embedding 模型停止');
+    }
   }
 
   // ===========================================================================

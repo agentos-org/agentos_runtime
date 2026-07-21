@@ -113,8 +113,8 @@ class ServiceSupervisor {
   }
 
   /// 释放资源
-  void dispose() {
-    gateway.dispose();
+  Future<void> dispose() async {
+    await gateway.dispose();
     embeddingService.dispose();
     opentoolDaemon.dispose();
     agentServer.dispose();

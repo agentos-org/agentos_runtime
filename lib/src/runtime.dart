@@ -177,7 +177,7 @@ class AgentOSRuntime {
 
     try {
       await services.shutdown();
-      services.dispose();
+      await services.dispose();
     } catch (e) {
       _logger.severe('关闭 runtime 时发生错误: $e');
     } finally {

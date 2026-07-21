@@ -12,6 +12,7 @@ import '../apps/app_catalog_provider.dart';
 import '../locator/runtime_service_locator.dart';
 import '../logging/app_logger.dart';
 import '../model/model_store.dart';
+import 'kernel_service_sync_coordinator.dart';
 
 /// Gateway 服务器状态
 enum GatewayServerState {
@@ -107,6 +108,9 @@ class GatewayHost {
 
   /// 统一服务状态变更订阅
   StreamSubscription? _serviceStatusSub;
+
+  /// Kernel 服务配置同步协调器（Gateway 每次 start 创建，stop 时关闭）
+  KernelServiceSyncCoordinator? _kernelServiceSyncCoordinator;
 
   /// 是否已初始化
   bool get isInitialized => _isInitialized;
@@ -233,16 +237,30 @@ class GatewayHost {
 
       _isRunning = true;
 
+      _kernelServiceSyncCoordinator = KernelServiceSyncCoordinator(
+        sync: () =>
+            bootstrapResult.syncServicesFromServiceLocator(_serviceLocator),
+        onInfo: _logger.info,
+        onError: (message, error, stackTrace) {
+          _logger.warning('$message: $error', error, stackTrace);
+        },
+      );
+      ModelStore.instance.kernelServicesSync = (source) {
+        return syncServicesToKernelAndWait(source: source);
+      };
+
       // 订阅 app 列表变更，实时更新 kernel
       _subscribeAppChanges(bootstrapResult);
       _logger.info('Gateway start: app change subscriptions installed');
 
       // 订阅远端模型变更（ModelStore），同步模型配置到 kernel
-      _subscribeRemoteModelChanges(bootstrapResult);
+      _subscribeRemoteModelChanges();
 
       // 订阅外部服务状态变更，动态同步配置到 kernel
       _subscribeServiceStatusChanges(bootstrapResult);
       _logger.info('Gateway start: service status subscription installed');
+
+      await syncServicesToKernelAndWait(source: '启动初始化');
 
       try {
         await _syncAppPresetsToKernel(bootstrapResult, source: '启动初始化');
@@ -278,8 +296,18 @@ class GatewayHost {
 
   /// 停止网关服务器
   Future<void> stop() async {
-    _cancelAppSubscriptions();
-    _cancelServiceSubscriptions();
+    ModelStore.instance.kernelServicesSync = null;
+    final coordinator = _kernelServiceSyncCoordinator;
+    _kernelServiceSyncCoordinator = null;
+
+    try {
+      await Future.wait<void>([
+        _cancelAppSubscriptions(),
+        _cancelServiceSubscriptions(),
+      ]);
+    } finally {
+      await coordinator?.close();
+    }
 
     if (_server != null) {
       await _server!.close(force: true);
@@ -411,9 +439,9 @@ class GatewayHost {
   }
 
   /// 订阅 ModelStore 远端模型变更
-  void _subscribeRemoteModelChanges(KernelBootstrapResult bootstrapResult) {
+  void _subscribeRemoteModelChanges() {
     _remoteModelsSub = ModelStore.instance.remoteModelsChanged.listen((_) {
-      _syncServicesToKernel(bootstrapResult, '远端模型');
+      unawaited(syncServicesToKernelAndWait(source: '远端模型'));
     });
   }
 
@@ -433,43 +461,36 @@ class GatewayHost {
       );
       if (event.state == ServiceState.running ||
           event.state == ServiceState.stopped) {
-        _syncServicesToKernel(
-          bootstrapResult,
-          ApiConfig.getDisplayName(event.serviceKey),
+        unawaited(
+          syncServicesToKernelAndWait(
+            source: ApiConfig.getDisplayName(event.serviceKey),
+          ),
         );
       }
     });
   }
 
-  /// 将当前所有服务配置同步到 kernel
-  void _syncServicesToKernel(
-      KernelBootstrapResult bootstrapResult, String source) {
-    if (bootstrapResult.kernelService == null) {
+  /// 请求将当前所有服务配置同步到 Kernel，并等待合并队列排空。
+  ///
+  /// 同步过程中到达的新状态会触发额外一轮同步；因此 Future 完成时，
+  /// Kernel 已读取这一批事件对应的最新 ServiceLocator 状态。
+  Future<void> syncServicesToKernelAndWait({String source = '显式请求'}) {
+    final result = _bootstrapResult;
+    final coordinator = _kernelServiceSyncCoordinator;
+    if (result?.kernelService == null || coordinator == null) {
       _logger.info(
         '$source 服务状态变更跳过同步: kernelService 尚未可用',
       );
-      return;
+      return Future<void>.value();
     }
-    bootstrapResult
-        .syncServicesFromServiceLocator(_serviceLocator)
-        .then((updated) {
-      if (updated) {
-        _logger.info('$source 服务状态变更已同步到 Kernel');
-      } else {
-        _logger.info('$source 服务状态变更未产生任何 Kernel 更新');
-      }
-    }).catchError((e) {
-      _logger.warning('同步 $source 服务状态到 Kernel 失败: $e');
-    });
+    return coordinator.requestSync(source);
   }
 
   /// 远端模型变更时调用，将最新模型列表同步到 Kernel
   ///
   /// 保留该入口供宿主显式触发（ModelStore 事件流之外的兜底）。
-  void notifyRemoteModelsChanged() {
-    final result = _bootstrapResult;
-    if (result == null) return;
-    _syncServicesToKernel(result, '远端模型');
+  Future<void> notifyRemoteModelsChanged() {
+    return syncServicesToKernelAndWait(source: '远端模型');
   }
 
   Future<void> _syncAppPresetsToKernel(
@@ -501,23 +522,28 @@ class GatewayHost {
   }
 
   /// 取消 app 列表变更订阅
-  void _cancelAppSubscriptions() {
-    _appCatalogSub?.cancel();
+  Future<void> _cancelAppSubscriptions() async {
+    final appCatalogSub = _appCatalogSub;
+    final remoteModelsSub = _remoteModelsSub;
     _appCatalogSub = null;
-    _remoteModelsSub?.cancel();
     _remoteModelsSub = null;
+    await Future.wait<void>([
+      if (appCatalogSub != null) appCatalogSub.cancel(),
+      if (remoteModelsSub != null) remoteModelsSub.cancel(),
+    ]);
   }
 
   /// 取消服务状态变更订阅
-  void _cancelServiceSubscriptions() {
-    _serviceStatusSub?.cancel();
+  Future<void> _cancelServiceSubscriptions() async {
+    final serviceStatusSub = _serviceStatusSub;
     _serviceStatusSub = null;
+    await serviceStatusSub?.cancel();
   }
 
   /// 释放资源
-  void dispose() {
-    stop();
-    _statusController.close();
+  Future<void> dispose() async {
+    await stop();
+    await _statusController.close();
     _isInitialized = false;
   }
 }
