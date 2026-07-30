@@ -10,7 +10,6 @@ dependencies:
   # AgentOS 体系
   agentos_api:
     path: ../agentos-api
-  liteagent_sdk_dart: ^0.2.9
 
   # 基础设施
   shelf: ^1.4.2
