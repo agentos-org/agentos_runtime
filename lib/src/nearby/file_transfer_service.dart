@@ -276,8 +276,17 @@ class FileTransferService {
     }
     _progressController.add(session);
 
-    int completedFiles = 0;
-    final totalFiles = fileTokens.length;
+    // Build byte-weighted progress: total bytes across all accepted files
+    final acceptedFiles = <String, TransferFileInfo>{};
+    int totalBytes = 0;
+    for (final entry in fileTokens.entries) {
+      final fi = fileIdMap[entry.key];
+      if (fi != null) {
+        acceptedFiles[entry.key] = fi;
+        totalBytes += fi.size;
+      }
+    }
+    int bytesDone = 0;
 
     for (final entry in fileTokens.entries) {
       final fileId = entry.key;
@@ -285,11 +294,13 @@ class FileTransferService {
 
       if (session.state == TransferState.cancelled) break;
 
-      final fileInfo = fileIdMap[fileId];
+      final fileInfo = acceptedFiles[fileId];
       if (fileInfo == null) continue;
 
       session.fileStates[fileInfo.fileName] = FileTransferState.transferring;
       _progressController.add(session);
+
+      final fileStartBytes = bytesDone;
 
       try {
         await _uploadFile(
@@ -300,17 +311,21 @@ class FileTransferService {
           fileId: fileId,
           token: token,
           fileInfo: fileInfo,
-          onProgress: (progress) {
-            session.fileProgress[fileInfo.fileName] = progress;
-            final overallProgress =
-                (completedFiles + progress) / totalFiles;
-            session.progress = overallProgress.clamp(0.0, 1.0);
+          onProgress: (fileProgress) {
+            session.fileProgress[fileInfo.fileName] = fileProgress;
+            if (totalBytes > 0) {
+              final currentBytes = fileStartBytes + (fileInfo.size * fileProgress);
+              session.progress = (currentBytes / totalBytes).clamp(0.0, 1.0);
+            }
             _progressController.add(session);
           },
         );
         session.fileStates[fileInfo.fileName] = FileTransferState.completed;
         session.fileProgress[fileInfo.fileName] = 1.0;
-        completedFiles++;
+        bytesDone += fileInfo.size;
+        if (totalBytes > 0) {
+          session.progress = (bytesDone / totalBytes).clamp(0.0, 1.0);
+        }
         _progressController.add(session);
       } catch (e) {
         _logger.warning('Failed to upload file ${fileInfo.fileName}: $e');
@@ -334,6 +349,10 @@ class FileTransferService {
   }
 
   /// Upload a single file to the receiver.
+  ///
+  /// Uses [addStream] so that TCP back-pressure naturally pauses the file
+  /// read when the kernel send buffer is full. This makes [onProgress]
+  /// reflect actual network throughput instead of local disk-read speed.
   Future<void> _uploadFile({
     required HttpClient client,
     required String host,
@@ -358,19 +377,18 @@ class FileTransferService {
     final fileSize = await file.length();
     request.contentLength = fileSize;
 
-    // Stream file content with progress reporting
     int bytesSent = 0;
-    final fileStream = file.openRead();
-
-    await for (final chunk in fileStream) {
-      request.add(chunk);
+    final progressStream = file.openRead().map((chunk) {
       bytesSent += chunk.length;
       if (fileSize > 0) {
-        onProgress(bytesSent / fileSize);
+        onProgress((bytesSent / fileSize).clamp(0.0, 1.0));
       }
-    }
+      return chunk;
+    });
 
+    await request.addStream(progressStream);
     final response = await request.close();
+    onProgress(1.0);
     await response.drain<void>();
 
     if (response.statusCode != HttpStatus.ok) {
