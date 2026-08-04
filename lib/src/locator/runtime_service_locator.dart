@@ -234,6 +234,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   }
 
   /// Transfer progress stream for UI monitoring.
+  @override
   Stream<TransferSession>? get fileTransferProgressStream =>
       _fileTransferService?.progressStream;
 
