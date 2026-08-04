@@ -213,6 +213,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     required String bundleId,
     required List<TransferFileInfo> files,
     String? userId,
+    String? targetBundleId,
   }) async {
     if (_fileTransferService == null) {
       return TransferSession(
@@ -220,6 +221,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         targetDeviceId: targetDeviceId,
         bundleId: bundleId,
         userId: userId,
+        targetBundleId: targetBundleId,
         files: files,
         state: TransferState.failed,
         errorMessage: 'Transfer service not running',
@@ -230,6 +232,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       bundleId: bundleId,
       files: files,
       userId: userId,
+      targetBundleId: targetBundleId,
     );
   }
 
@@ -324,7 +327,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
             transferId: req.sessionId,
             fromDeviceId: req.senderDeviceId,
             fromName: req.senderAlias,
-            sourceBundleId: '',
+            sourceBundleId: req.senderBundleId ?? '',
+            targetBundleId: req.targetBundleId,
             files: req.files
                 .map((f) => ReceivedFileInfo(
                       fileName: f.fileName,

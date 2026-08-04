@@ -16,6 +16,8 @@ class IncomingTransferRequest {
   final int senderPort;
   final List<IncomingFileInfo> files;
   final String? bundleId;
+  final String? userId;
+  final String? targetBundleId;
 
   const IncomingTransferRequest({
     required this.sessionId,
@@ -25,6 +27,8 @@ class IncomingTransferRequest {
     required this.senderPort,
     required this.files,
     this.bundleId,
+    this.userId,
+    this.targetBundleId,
   });
 }
 
@@ -175,6 +179,8 @@ class TransferHttpServer {
     final info = payload['info'] as Map<String, dynamic>? ?? {};
     final files = payload['files'] as Map<String, dynamic>? ?? {};
     final bundleId = payload['bundleId'] as String?;
+    final userId = payload['userId'] as String?;
+    final targetBundleId = payload['targetBundleId'] as String?;
 
     final sessionId = _generateSessionId();
     final senderHost = request.connectionInfo?.remoteAddress.address ?? 'unknown';
@@ -200,6 +206,8 @@ class TransferHttpServer {
       senderPort: senderPort,
       files: incomingFiles,
       bundleId: bundleId,
+      userId: userId,
+      targetBundleId: targetBundleId,
     );
 
     // Ask the handler whether to accept
