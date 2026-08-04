@@ -237,6 +237,14 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   Stream<TransferSession>? get fileTransferProgressStream =>
       _fileTransferService?.progressStream;
 
+  /// Raw pending transfer request stream (includes accept/decline callbacks).
+  Stream<PendingTransferRequest>? get pendingTransferRequestStream =>
+      _fileTransferService?.pendingTransferStream;
+
+  /// Cancel an active file transfer.
+  bool cancelFileTransfer(String transferId) =>
+      _fileTransferService?.cancelTransfer(transferId) ?? false;
+
   // --- Transfer History (scoped by deviceId:userId) ---
 
   String _historyScope(String? userId) =>

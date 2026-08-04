@@ -75,6 +75,8 @@ class TransferHttpServer {
   String? _activeSessionSenderIp;
   final Map<String, String> _fileTokens = {}; // fileId -> token
   final Map<String, IncomingFileInfo> _sessionFiles = {}; // fileId -> info
+  Timer? _sessionTimeoutTimer;
+  static const _sessionTimeout = Duration(minutes: 5);
 
   bool get isRunning => _server != null;
   int get port => _port;
@@ -207,6 +209,7 @@ class TransferHttpServer {
       case TransferDecision.accept:
         _activeSessionId = sessionId;
         _activeSessionSenderIp = senderHost;
+        _resetSessionTimeout();
 
         // Generate tokens for each file
         final fileTokenMap = <String, String>{};
@@ -284,6 +287,8 @@ class TransferHttpServer {
       return;
     }
 
+    _resetSessionTimeout();
+
     // Save file to sandbox directory
     try {
       final savePath = await _getSavePath(sessionId, fileInfo.fileName);
@@ -346,7 +351,20 @@ class TransferHttpServer {
     await request.response.close();
   }
 
+  void _resetSessionTimeout() {
+    _sessionTimeoutTimer?.cancel();
+    _sessionTimeoutTimer = Timer(_sessionTimeout, () {
+      if (_activeSessionId != null) {
+        _logger.warning('Session $_activeSessionId timed out after ${_sessionTimeout.inMinutes}m, cleaning up');
+        _onTransferError?.call(_activeSessionId!, 'Session timed out');
+        _cleanupSession();
+      }
+    });
+  }
+
   void _cleanupSession() {
+    _sessionTimeoutTimer?.cancel();
+    _sessionTimeoutTimer = null;
     _activeSessionId = null;
     _activeSessionSenderIp = null;
     _fileTokens.clear();

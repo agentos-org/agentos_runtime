@@ -159,12 +159,22 @@ class PeerDiscoveryService {
     if (datagram == null) return;
 
     try {
-      final message = jsonDecode(utf8.decode(datagram.data)) as Map<String, dynamic>;
+      final raw = utf8.decode(datagram.data);
+      final message = jsonDecode(raw) as Map<String, dynamic>;
       final type = message['type'] as String?;
-      if (type != 'announce') return;
+      if (type != 'announce') {
+        _logger.fine('Ignored non-announce packet from ${datagram.address.address}: type=$type');
+        return;
+      }
 
       final fingerprint = message['fingerprint'] as String?;
       if (fingerprint == null || fingerprint == deviceFingerprint) return;
+
+      final alias = message['alias'] as String? ?? '';
+      final deviceModel = message['deviceModel'] as String? ?? '';
+      final avatarUrl = message['avatarUrl'] as String?;
+      final deviceType = message['deviceType'] as String? ?? 'desktop';
+      final port = message['port'] as int? ?? multicastPort;
 
       final rawApps = message['apps'] as List?;
       final apps = rawApps
@@ -175,14 +185,24 @@ class PeerDiscoveryService {
           .whereType<PeerApp>()
           .toList() ?? const <PeerApp>[];
 
+      _logger.info(
+        'Received announce from ${datagram.address.address}:$port '
+        '| fingerprint=$fingerprint '
+        '| alias="$alias" '
+        '| deviceModel="$deviceModel" '
+        '| deviceType=$deviceType '
+        '| avatarUrl=${avatarUrl ?? "null"} '
+        '| apps=${apps.map((a) => a.bundleId).join(",")}',
+      );
+
       final device = PeerDevice(
         deviceId: fingerprint,
-        name: message['alias'] as String? ?? 'Unknown',
-        avatarUrl: message['avatarUrl'] as String?,
-        deviceName: message['deviceModel'] as String? ?? 'Unknown Device',
-        deviceType: message['deviceType'] as String? ?? 'desktop',
+        name: alias.isNotEmpty ? alias : 'Unknown',
+        avatarUrl: avatarUrl,
+        deviceName: deviceModel.isNotEmpty ? deviceModel : 'Unknown Device',
+        deviceType: deviceType,
         host: datagram.address.address,
-        port: message['port'] as int? ?? multicastPort,
+        port: port,
         apps: apps,
       );
 
@@ -203,7 +223,7 @@ class PeerDiscoveryService {
         ));
       }
     } catch (e) {
-      // Ignore malformed packets
+      _logger.warning('Failed to parse discovery packet from ${datagram.address.address}: $e');
     }
   }
 

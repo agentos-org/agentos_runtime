@@ -270,6 +270,10 @@ class FileTransferService {
 
     // Step 2: Upload each file
     session.state = TransferState.transferring;
+    for (final fi in session.files) {
+      session.fileStates[fi.fileName] = FileTransferState.pending;
+      session.fileProgress[fi.fileName] = 0.0;
+    }
     _progressController.add(session);
 
     int completedFiles = 0;
@@ -284,6 +288,9 @@ class FileTransferService {
       final fileInfo = fileIdMap[fileId];
       if (fileInfo == null) continue;
 
+      session.fileStates[fileInfo.fileName] = FileTransferState.transferring;
+      _progressController.add(session);
+
       try {
         await _uploadFile(
           client: client,
@@ -294,23 +301,31 @@ class FileTransferService {
           token: token,
           fileInfo: fileInfo,
           onProgress: (progress) {
+            session.fileProgress[fileInfo.fileName] = progress;
             final overallProgress =
                 (completedFiles + progress) / totalFiles;
             session.progress = overallProgress.clamp(0.0, 1.0);
             _progressController.add(session);
           },
         );
+        session.fileStates[fileInfo.fileName] = FileTransferState.completed;
+        session.fileProgress[fileInfo.fileName] = 1.0;
         completedFiles++;
+        _progressController.add(session);
       } catch (e) {
         _logger.warning('Failed to upload file ${fileInfo.fileName}: $e');
+        session.fileStates[fileInfo.fileName] = FileTransferState.failed;
         session.state = TransferState.failed;
         session.errorMessage = 'Upload failed for ${fileInfo.fileName}: $e';
         _progressController.add(session);
+        await _sendCancel(client, peer.host, peer.port, remoteSessionId);
         return;
       }
     }
 
-    if (session.state == TransferState.transferring) {
+    if (session.state == TransferState.cancelled) {
+      await _sendCancel(client, peer.host, peer.port, remoteSessionId);
+    } else if (session.state == TransferState.transferring) {
       session.state = TransferState.completed;
       session.progress = 1.0;
       _progressController.add(session);
@@ -366,6 +381,23 @@ class FileTransferService {
     }
   }
 
+  /// Notify the receiver to cancel a session.
+  Future<void> _sendCancel(HttpClient client, String host, int port, String sessionId) async {
+    try {
+      final cancelUri = Uri.parse(
+        'https://$host:$port/api/localsend/v2/cancel',
+      );
+      final request = await client.postUrl(cancelUri);
+      request.headers.contentType = ContentType.json;
+      request.write(jsonEncode({'sessionId': sessionId}));
+      final response = await request.close();
+      await response.drain<void>();
+      _logger.info('Sent cancel for session $sessionId');
+    } catch (e) {
+      _logger.fine('Failed to send cancel (non-critical): $e');
+    }
+  }
+
   /// Cancel an active transfer.
   bool cancelTransfer(String transferId) {
     final session = _activeSessions[transferId];
@@ -397,22 +429,35 @@ class FileTransferService {
       return TransferDecision.decline;
     }
 
+    final fileEntries = request.files
+        .map((f) => PendingFileEntry(fileId: f.fileId, fileName: f.fileName, size: f.size))
+        .toList();
+    final transferFiles = request.files
+        .map((f) => TransferFileInfo(fileName: f.fileName, size: f.size, filePath: ''))
+        .toList();
+
+    TransferDecision _createReceiveSession() {
+      _activeSessions[request.sessionId] = TransferSession(
+        transferId: request.sessionId,
+        state: TransferState.transferring,
+        targetDeviceId: request.senderFingerprint,
+        bundleId: request.bundleId ?? '',
+        files: transferFiles,
+      );
+      return TransferDecision.accept;
+    }
+
     switch (receivePolicy) {
       case FileReceivePolicy.autoAccept:
         _incomingController.add(PendingTransferRequest(
           sessionId: request.sessionId,
           senderAlias: request.senderAlias,
           senderDeviceId: request.senderFingerprint,
-          files: request.files
-              .map((f) => PendingFileEntry(
-                    fileId: f.fileId,
-                    fileName: f.fileName,
-                    size: f.size,
-                  ))
-              .toList(),
+          senderHost: request.senderHost,
+          files: fileEntries,
           autoAccepted: true,
         ));
-        return TransferDecision.accept;
+        return _createReceiveSession();
 
       case FileReceivePolicy.requireConfirm:
         final completer = Completer<TransferDecision>();
@@ -420,30 +465,53 @@ class FileTransferService {
           sessionId: request.sessionId,
           senderAlias: request.senderAlias,
           senderDeviceId: request.senderFingerprint,
-          files: request.files
-              .map((f) => PendingFileEntry(
-                    fileId: f.fileId,
-                    fileName: f.fileName,
-                    size: f.size,
-                  ))
-              .toList(),
+          senderHost: request.senderHost,
+          files: fileEntries,
           autoAccepted: false,
           decisionCompleter: completer,
         ));
-        return completer.future.timeout(
+        final decision = await completer.future.timeout(
           const Duration(seconds: 60),
           onTimeout: () => TransferDecision.decline,
         );
+        if (decision == TransferDecision.accept) {
+          _createReceiveSession();
+        }
+        return decision;
     }
   }
 
   void _handleFileReceived(String sessionId, String fileId, String path) {
     _logger.info('File received in session $sessionId: $path');
+    final session = _activeSessions[sessionId];
+    if (session != null) {
+      session.fileStates[fileId] = FileTransferState.completed;
+      session.fileProgress[fileId] = 1.0;
+      final total = session.files.length;
+      final done = session.fileStates.values
+          .where((s) => s == FileTransferState.completed)
+          .length;
+      if (done >= total) {
+        session.state = TransferState.completed;
+        session.progress = 1.0;
+      }
+      _progressController.add(session);
+    }
   }
 
   void _handleReceiveProgress(
       String sessionId, String fileId, double progress) {
-    // Could emit progress events for receive sessions as well
+    final session = _activeSessions[sessionId];
+    if (session == null) return;
+    session.fileProgress[fileId] = progress;
+    session.fileStates[fileId] = FileTransferState.transferring;
+    session.state = TransferState.transferring;
+    final total = session.files.length;
+    if (total > 0) {
+      final sum = session.fileProgress.values.fold(0.0, (a, b) => a + b);
+      session.progress = (sum / total).clamp(0.0, 1.0);
+    }
+    _progressController.add(session);
   }
 
   void _handleTransferError(String sessionId, String error) {
@@ -462,6 +530,7 @@ class PendingTransferRequest {
   final String sessionId;
   final String senderAlias;
   final String senderDeviceId;
+  final String senderHost;
   final List<PendingFileEntry> files;
   final bool autoAccepted;
   final Completer<TransferDecision>? decisionCompleter;
@@ -470,6 +539,7 @@ class PendingTransferRequest {
     required this.sessionId,
     required this.senderAlias,
     required this.senderDeviceId,
+    required this.senderHost,
     required this.files,
     this.autoAccepted = false,
     this.decisionCompleter,
