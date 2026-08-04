@@ -79,6 +79,9 @@ class GatewayHost {
   /// HTTP 服务器
   HttpServer? _server;
 
+  /// AuthKit service reference (available after start)
+  AuthKitService? _authKitService;
+
   /// 服务定位器
   late final RuntimeServiceLocator _serviceLocator;
   late final Future<KernelBootstrapResult> _bootstrapFuture;
@@ -126,6 +129,13 @@ class GatewayHost {
 
   /// 服务状态流
   Stream<GatewayServerStatus> get statusStream => _statusController.stream;
+
+  /// AuthKit authorization request stream (available after start)
+  Stream<AuthRequest>? get authRequestStream =>
+      _authKitService?.authRequestStream;
+
+  /// AuthKit service (available after start)
+  AuthKitService? get authKitService => _authKitService;
 
   /// Kernel 数据存储根目录（绝对路径）
   String? _dataPath;
@@ -226,6 +236,9 @@ class GatewayHost {
         enableLogging: true,
         enableCors: true,
         gatewayPort: _port,
+        onAuthKitReady: (service) {
+          _authKitService = service;
+        },
       );
 
       // 启动服务器

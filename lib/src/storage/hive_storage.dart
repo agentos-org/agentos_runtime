@@ -47,6 +47,7 @@ class HiveStorage {
   static const String boxDockConfig = 'agentos.dock_config';
   static const String boxSystemPrefs = 'agentos.system_prefs';
   static const String boxUpdateServerConfig = 'agentos.update_server_config';
+  static const String boxTransferHistory = 'agentos.transfer_history';
 
   static bool _initialized = false;
   static String? _hiveDir;
@@ -83,6 +84,7 @@ class HiveStorage {
       Hive.openBox<dynamic>(boxDockConfig),
       Hive.openBox<dynamic>(boxSystemPrefs),
       Hive.openBox<dynamic>(boxUpdateServerConfig),
+      Hive.openBox<String>(boxTransferHistory),
     ]);
 
     _initialized = true;
@@ -166,6 +168,11 @@ class HiveStorage {
   static Box<dynamic> get updateServerConfigBox {
     _ensureInitialized();
     return Hive.box<dynamic>(boxUpdateServerConfig);
+  }
+
+  static Box<String> get transferHistoryBox {
+    _ensureInitialized();
+    return Hive.box<String>(boxTransferHistory);
   }
 
   static void _ensureInitialized() {

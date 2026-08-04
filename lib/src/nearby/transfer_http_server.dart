@@ -1,0 +1,399 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:logging/logging.dart';
+import 'package:path/path.dart' as p;
+
+import 'tls_certificate_manager.dart';
+
+/// Incoming file transfer request metadata.
+class IncomingTransferRequest {
+  final String sessionId;
+  final String senderAlias;
+  final String senderFingerprint;
+  final String senderHost;
+  final int senderPort;
+  final List<IncomingFileInfo> files;
+  final String? bundleId;
+
+  const IncomingTransferRequest({
+    required this.sessionId,
+    required this.senderAlias,
+    required this.senderFingerprint,
+    required this.senderHost,
+    required this.senderPort,
+    required this.files,
+    this.bundleId,
+  });
+}
+
+class IncomingFileInfo {
+  final String fileId;
+  final String fileName;
+  final int size;
+  final String? fileType;
+  final String? sha256;
+
+  const IncomingFileInfo({
+    required this.fileId,
+    required this.fileName,
+    required this.size,
+    this.fileType,
+    this.sha256,
+  });
+}
+
+/// Decision on whether to accept or decline an incoming transfer.
+enum TransferDecision { accept, decline, busy }
+
+/// Callback for handling incoming transfer requests.
+/// Return accepted file IDs mapped to tokens, or null to decline.
+typedef TransferRequestHandler = Future<TransferDecision> Function(
+  IncomingTransferRequest request,
+);
+
+/// HTTPS server that implements the LocalSend v2 file transfer protocol.
+///
+/// Listens for prepare-upload and upload requests from peer AgentOS devices.
+class TransferHttpServer {
+  static final Logger _logger = Logger('TransferHttpServer');
+
+  final TlsCertificateManager _certManager;
+  final TransferRequestHandler _onTransferRequest;
+  final void Function(String sessionId, String fileId, String path)?
+      _onFileReceived;
+  final void Function(String sessionId, String fileId, double progress)?
+      _onProgress;
+  final void Function(String sessionId, String error)? _onTransferError;
+
+  HttpServer? _server;
+  int _port;
+
+  // Active session state
+  String? _activeSessionId;
+  String? _activeSessionSenderIp;
+  final Map<String, String> _fileTokens = {}; // fileId -> token
+  final Map<String, IncomingFileInfo> _sessionFiles = {}; // fileId -> info
+
+  bool get isRunning => _server != null;
+  int get port => _port;
+
+  set saveBaseDir(String path) => _saveBaseDir = path;
+
+  String _saveBaseDir;
+
+  TransferHttpServer({
+    required TlsCertificateManager certManager,
+    required TransferRequestHandler onTransferRequest,
+    required String saveBaseDir,
+    void Function(String sessionId, String fileId, String path)? onFileReceived,
+    void Function(String sessionId, String fileId, double progress)? onProgress,
+    void Function(String sessionId, String error)? onTransferError,
+    int port = 53417,
+  })  : _certManager = certManager,
+        _onTransferRequest = onTransferRequest,
+        _saveBaseDir = saveBaseDir,
+        _onFileReceived = onFileReceived,
+        _onProgress = onProgress,
+        _onTransferError = onTransferError,
+        _port = port;
+
+  Future<void> start() async {
+    if (_server != null) return;
+
+    try {
+      final ctx = _certManager.getServerSecurityContext();
+      _server = await HttpServer.bindSecure(
+        InternetAddress.anyIPv4,
+        _port,
+        ctx,
+        shared: true,
+      );
+      _port = _server!.port;
+      _server!.listen(_handleRequest);
+      _logger.info('Transfer HTTPS server started on port $_port');
+    } catch (e) {
+      _logger.severe('Failed to start transfer HTTPS server: $e');
+      rethrow;
+    }
+  }
+
+  Future<void> stop() async {
+    await _server?.close(force: true);
+    _server = null;
+    _cleanupSession();
+    _logger.info('Transfer HTTPS server stopped');
+  }
+
+  Future<void> _handleRequest(HttpRequest request) async {
+    final path = request.uri.path;
+
+    try {
+      if (path == '/api/localsend/v2/prepare-upload' &&
+          request.method == 'POST') {
+        await _handlePrepareUpload(request);
+      } else if (path == '/api/localsend/v2/upload' &&
+          request.method == 'POST') {
+        await _handleUpload(request);
+      } else if (path == '/api/localsend/v2/cancel' &&
+          request.method == 'POST') {
+        await _handleCancel(request);
+      } else {
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+      }
+    } catch (e) {
+      _logger.warning('Error handling ${request.method} $path: $e');
+      try {
+        request.response.statusCode = HttpStatus.internalServerError;
+        await request.response.close();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _handlePrepareUpload(HttpRequest request) async {
+    // If there's already an active session, respond 409 Conflict
+    if (_activeSessionId != null) {
+      request.response.statusCode = HttpStatus.conflict;
+      await request.response.close();
+      return;
+    }
+
+    final body = await utf8.decoder.bind(request).join();
+    final Map<String, dynamic> payload;
+    try {
+      payload = jsonDecode(body) as Map<String, dynamic>;
+    } catch (_) {
+      request.response.statusCode = HttpStatus.badRequest;
+      await request.response.close();
+      return;
+    }
+
+    final info = payload['info'] as Map<String, dynamic>? ?? {};
+    final files = payload['files'] as Map<String, dynamic>? ?? {};
+    final bundleId = payload['bundleId'] as String?;
+
+    final sessionId = _generateSessionId();
+    final senderHost = request.connectionInfo?.remoteAddress.address ?? 'unknown';
+    final senderPort = info['port'] as int? ?? 53417;
+
+    final incomingFiles = <IncomingFileInfo>[];
+    for (final entry in files.entries) {
+      final fileData = entry.value as Map<String, dynamic>;
+      incomingFiles.add(IncomingFileInfo(
+        fileId: entry.key,
+        fileName: _sanitizeFileName(fileData['fileName'] as String? ?? 'unknown'),
+        size: fileData['size'] as int? ?? 0,
+        fileType: fileData['fileType'] as String?,
+        sha256: fileData['sha256'] as String?,
+      ));
+    }
+
+    final incomingRequest = IncomingTransferRequest(
+      sessionId: sessionId,
+      senderAlias: info['alias'] as String? ?? 'Unknown',
+      senderFingerprint: info['fingerprint'] as String? ?? '',
+      senderHost: senderHost,
+      senderPort: senderPort,
+      files: incomingFiles,
+      bundleId: bundleId,
+    );
+
+    // Ask the handler whether to accept
+    final decision = await _onTransferRequest(incomingRequest);
+
+    switch (decision) {
+      case TransferDecision.accept:
+        _activeSessionId = sessionId;
+        _activeSessionSenderIp = senderHost;
+
+        // Generate tokens for each file
+        final fileTokenMap = <String, String>{};
+        for (final file in incomingFiles) {
+          final token = _generateToken();
+          fileTokenMap[file.fileId] = token;
+          _fileTokens[file.fileId] = token;
+          _sessionFiles[file.fileId] = file;
+        }
+
+        final response = {
+          'sessionId': sessionId,
+          'files': fileTokenMap,
+        };
+
+        request.response.statusCode = HttpStatus.ok;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode(response));
+        await request.response.close();
+
+      case TransferDecision.decline:
+        request.response.statusCode = HttpStatus.forbidden;
+        await request.response.close();
+
+      case TransferDecision.busy:
+        request.response.statusCode = HttpStatus.conflict;
+        await request.response.close();
+    }
+  }
+
+  Future<void> _handleUpload(HttpRequest request) async {
+    final params = request.uri.queryParameters;
+    final sessionId = params['sessionId'];
+    final fileId = params['fileId'];
+    final token = params['token'];
+
+    if (sessionId == null || fileId == null || token == null) {
+      request.response.statusCode = HttpStatus.badRequest;
+      await request.response.close();
+      return;
+    }
+
+    // Verify session
+    if (sessionId != _activeSessionId) {
+      request.response.statusCode = HttpStatus.forbidden;
+      request.response.write('Invalid session');
+      await request.response.close();
+      return;
+    }
+
+    // Verify sender IP
+    final senderIp = request.connectionInfo?.remoteAddress.address;
+    if (senderIp != _activeSessionSenderIp) {
+      request.response.statusCode = HttpStatus.forbidden;
+      request.response.write('IP mismatch');
+      await request.response.close();
+      return;
+    }
+
+    // Verify token
+    final expectedToken = _fileTokens[fileId];
+    if (expectedToken == null || expectedToken != token) {
+      request.response.statusCode = HttpStatus.forbidden;
+      request.response.write('Invalid token');
+      await request.response.close();
+      return;
+    }
+
+    // Get file info
+    final fileInfo = _sessionFiles[fileId];
+    if (fileInfo == null) {
+      request.response.statusCode = HttpStatus.badRequest;
+      request.response.write('Unknown file');
+      await request.response.close();
+      return;
+    }
+
+    // Save file to sandbox directory
+    try {
+      final savePath = await _getSavePath(sessionId, fileInfo.fileName);
+      final file = File(savePath);
+      await file.parent.create(recursive: true);
+
+      final sink = file.openWrite();
+      int bytesReceived = 0;
+      final totalSize = fileInfo.size;
+
+      await for (final chunk in request) {
+        sink.add(chunk);
+        bytesReceived += chunk.length;
+        if (totalSize > 0) {
+          final progress = bytesReceived / totalSize;
+          _onProgress?.call(sessionId, fileId, progress.clamp(0.0, 1.0));
+        }
+      }
+
+      await sink.flush();
+      await sink.close();
+
+      _onFileReceived?.call(sessionId, fileId, savePath);
+
+      request.response.statusCode = HttpStatus.ok;
+      await request.response.close();
+
+      _logger.info('File received: ${fileInfo.fileName} ($bytesReceived bytes)');
+
+      // Check if all files received
+      _fileTokens.remove(fileId);
+      if (_fileTokens.isEmpty) {
+        _cleanupSession();
+      }
+    } catch (e) {
+      _logger.warning('Error saving file ${fileInfo.fileName}: $e');
+      _onTransferError?.call(sessionId, 'Failed to save ${fileInfo.fileName}: $e');
+      request.response.statusCode = HttpStatus.internalServerError;
+      request.response.write('Save failed: $e');
+      await request.response.close();
+    }
+  }
+
+  Future<void> _handleCancel(HttpRequest request) async {
+    final body = await utf8.decoder.bind(request).join();
+    Map<String, dynamic>? payload;
+    try {
+      payload = jsonDecode(body) as Map<String, dynamic>?;
+    } catch (_) {}
+
+    final sessionId = payload?['sessionId'] as String? ??
+        request.uri.queryParameters['sessionId'];
+
+    if (sessionId == _activeSessionId) {
+      _onTransferError?.call(sessionId!, 'Transfer cancelled by sender');
+      _cleanupSession();
+    }
+
+    request.response.statusCode = HttpStatus.ok;
+    await request.response.close();
+  }
+
+  void _cleanupSession() {
+    _activeSessionId = null;
+    _activeSessionSenderIp = null;
+    _fileTokens.clear();
+    _sessionFiles.clear();
+  }
+
+  Future<String> _getSavePath(String sessionId, String fileName) async {
+    final dir = Directory(_saveBaseDir);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+
+    final baseName = p.basenameWithoutExtension(fileName);
+    final ext = p.extension(fileName);
+    var candidate = p.join(_saveBaseDir, fileName);
+
+    // macOS-style rename: "file 2.txt", "file 3.txt", ...
+    var counter = 2;
+    while (await File(candidate).exists()) {
+      candidate = p.join(_saveBaseDir, '$baseName $counter$ext');
+      counter++;
+    }
+    return candidate;
+  }
+
+  /// Sanitize file name to prevent path traversal attacks (CVE-2025-27142).
+  String _sanitizeFileName(String name) {
+    // Remove directory separators and path traversal
+    var sanitized = name.replaceAll(RegExp(r'[/\\]'), '_');
+    sanitized = sanitized.replaceAll('..', '_');
+    // Remove leading dots (hidden files)
+    while (sanitized.startsWith('.')) {
+      sanitized = sanitized.substring(1);
+    }
+    if (sanitized.isEmpty) sanitized = 'unnamed_file';
+    return sanitized;
+  }
+
+  String _generateSessionId() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final random = (now * 31 + 17) & 0xFFFFFFFF;
+    return 'session-${now.toRadixString(36)}-${random.toRadixString(36)}';
+  }
+
+  String _generateToken() {
+    final random = DateTime.now().microsecondsSinceEpoch;
+    final r2 = (random * 7 + 13) & 0xFFFFFFFF;
+    return '${random.toRadixString(36)}${r2.toRadixString(36)}';
+  }
+}

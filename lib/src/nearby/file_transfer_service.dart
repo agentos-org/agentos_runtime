@@ -1,0 +1,495 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:agentos_api/agentos_api.dart';
+import 'package:logging/logging.dart';
+import 'package:unique_id_dart/unique_id_dart.dart';
+
+import 'peer_discovery_service.dart';
+import 'tls_certificate_manager.dart';
+import 'transfer_http_server.dart';
+
+/// File transfer service using LocalSend-compatible HTTPS protocol.
+///
+/// Manages file sending/receiving between AgentOS instances on the LAN.
+/// Implements the full LocalSend v2 prepare-upload/upload flow over HTTPS
+/// with self-signed certificate pinning.
+class FileTransferService {
+  static final Logger _logger = Logger('FileTransferService');
+
+  final PeerDiscoveryService peerDiscoveryService;
+  final TlsCertificateManager _certManager;
+  String _saveBaseDir;
+
+  TransferHttpServer? _httpServer;
+  HttpClient? _httpClient;
+
+  final Map<String, TransferSession> _activeSessions = {};
+  final _incomingController =
+      StreamController<PendingTransferRequest>.broadcast();
+  final _progressController = StreamController<TransferSession>.broadcast();
+
+  FileReceivePolicy receivePolicy = FileReceivePolicy.requireConfirm;
+  final Set<String> _allowedBundleIds = {};
+
+  bool _running = false;
+
+  FileTransferService({
+    required this.peerDiscoveryService,
+    required TlsCertificateManager certManager,
+    required String saveBaseDir,
+  })  : _certManager = certManager,
+        _saveBaseDir = saveBaseDir;
+
+  bool get isRunning => _running;
+  int get serverPort => _httpServer?.port ?? 0;
+  String get saveBaseDir => _saveBaseDir;
+
+  /// Update the save directory for received files.
+  set saveBaseDir(String path) {
+    _saveBaseDir = path;
+    _httpServer?.saveBaseDir = path;
+  }
+
+  Stream<PendingTransferRequest> get pendingTransferStream =>
+      _incomingController.stream;
+
+  Stream<TransferSession> get progressStream => _progressController.stream;
+
+  /// Set which bundleIds are allowed to receive files.
+  void setAllowedBundleIds(Set<String> bundleIds) {
+    _allowedBundleIds
+      ..clear()
+      ..addAll(bundleIds);
+  }
+
+  /// Start the file transfer service (receiver server + sender client).
+  Future<void> start() async {
+    if (_running) return;
+    _running = true;
+
+    _httpClient = _certManager.createTrustAllClient();
+
+    _httpServer = TransferHttpServer(
+      certManager: _certManager,
+      saveBaseDir: _saveBaseDir,
+      port: 53417,
+      onTransferRequest: _handleIncomingRequest,
+      onFileReceived: _handleFileReceived,
+      onProgress: _handleReceiveProgress,
+      onTransferError: _handleTransferError,
+    );
+
+    try {
+      await _httpServer!.start();
+      _logger.info('FileTransferService started, server port: ${_httpServer!.port}');
+    } catch (e) {
+      _logger.severe('Failed to start transfer HTTP server: $e');
+      _running = false;
+      rethrow;
+    }
+  }
+
+  /// Stop the file transfer service.
+  Future<void> stop() async {
+    if (!_running) return;
+    _running = false;
+
+    await _httpServer?.stop();
+    _httpServer = null;
+    _httpClient?.close(force: true);
+    _httpClient = null;
+
+    for (final session in _activeSessions.values) {
+      if (session.state == TransferState.transferring ||
+          session.state == TransferState.preparing) {
+        session.state = TransferState.cancelled;
+        _progressController.add(session);
+      }
+    }
+
+    _logger.info('FileTransferService stopped');
+  }
+
+  /// Send files to a target device.
+  ///
+  /// Implements the LocalSend v2 protocol:
+  /// 1. POST /api/localsend/v2/prepare-upload with file metadata
+  /// 2. Receive upload tokens for accepted files
+  /// 3. POST /api/localsend/v2/upload for each file with its token
+  ///
+  /// [userId] is optional; when provided, the receiver stores files
+  /// under ~/transfer/{userId}/ instead of ~/transfer/{deviceId}/.
+  Future<TransferSession> sendFiles({
+    required String targetDeviceId,
+    required String bundleId,
+    required List<TransferFileInfo> files,
+    String? userId,
+  }) async {
+    final transferId = 'tf-${uniqueId(shorter: true)}';
+
+    final session = TransferSession(
+      transferId: transferId,
+      targetDeviceId: targetDeviceId,
+      bundleId: bundleId,
+      userId: userId,
+      files: files,
+      state: TransferState.preparing,
+    );
+
+    _activeSessions[transferId] = session;
+    _progressController.add(session);
+
+    // Find the target peer
+    final peer = peerDiscoveryService.discoveredPeers
+        .where((p) => p.deviceId == targetDeviceId)
+        .firstOrNull;
+
+    if (peer == null) {
+      session.state = TransferState.failed;
+      session.errorMessage = 'Target device not found';
+      _progressController.add(session);
+      return session;
+    }
+
+    try {
+      await _executeSendProtocol(session, peer);
+    } catch (e) {
+      session.state = TransferState.failed;
+      session.errorMessage = e.toString();
+      _progressController.add(session);
+      _logger.warning('Transfer $transferId failed: $e');
+    }
+
+    return session;
+  }
+
+  /// Execute the full send protocol against a peer.
+  Future<void> _executeSendProtocol(
+      TransferSession session, PeerDevice peer) async {
+    final client = _httpClient;
+    if (client == null) {
+      session.state = TransferState.failed;
+      session.errorMessage = 'Service not running';
+      _progressController.add(session);
+      return;
+    }
+
+    // Assign file IDs for this transfer session
+    final fileIdMap = <String, TransferFileInfo>{};
+    for (final file in session.files) {
+      final fid = 'f-${uniqueId(shorter: true)}';
+      fileIdMap[fid] = file;
+    }
+
+    // Step 1: Prepare upload
+    final prepareBody = jsonEncode({
+      'info': {
+        'alias': 'AgentOS',
+        'version': '2.1',
+        'deviceModel': Platform.localHostname,
+        'deviceType': 'desktop',
+        'fingerprint': _certManager.fingerprint,
+        'port': serverPort,
+        'protocol': 'https',
+      },
+      'files': {
+        for (final entry in fileIdMap.entries)
+          entry.key: {
+            'id': entry.key,
+            'fileName': entry.value.fileName,
+            'size': entry.value.size,
+            'fileType': entry.value.mimeType ?? 'application/octet-stream',
+          },
+      },
+      if (session.bundleId.isNotEmpty) 'bundleId': session.bundleId,
+      if (session.userId != null) 'userId': session.userId,
+    });
+
+    final prepareUri = Uri.parse(
+      'https://${peer.host}:${peer.port}/api/localsend/v2/prepare-upload',
+    );
+
+    _logger.info(
+      'Sending prepare-upload to ${peer.name} at $prepareUri',
+    );
+
+    final prepareRequest = await client.postUrl(prepareUri);
+    prepareRequest.headers.contentType = ContentType.json;
+    prepareRequest.write(prepareBody);
+    final prepareResponse = await prepareRequest.close();
+
+    final responseBody =
+        await utf8.decoder.bind(prepareResponse).join();
+
+    if (prepareResponse.statusCode == HttpStatus.forbidden) {
+      session.state = TransferState.failed;
+      session.errorMessage = 'Transfer declined by receiver';
+      _progressController.add(session);
+      return;
+    }
+
+    if (prepareResponse.statusCode == HttpStatus.conflict) {
+      session.state = TransferState.failed;
+      session.errorMessage = 'Receiver is busy';
+      _progressController.add(session);
+      return;
+    }
+
+    if (prepareResponse.statusCode != HttpStatus.ok) {
+      session.state = TransferState.failed;
+      session.errorMessage =
+          'Prepare-upload failed: ${prepareResponse.statusCode}';
+      _progressController.add(session);
+      return;
+    }
+
+    // Parse response
+    final Map<String, dynamic> prepareResult;
+    try {
+      prepareResult = jsonDecode(responseBody) as Map<String, dynamic>;
+    } catch (_) {
+      session.state = TransferState.failed;
+      session.errorMessage = 'Invalid prepare-upload response';
+      _progressController.add(session);
+      return;
+    }
+
+    final remoteSessionId = prepareResult['sessionId'] as String?;
+    final fileTokens =
+        (prepareResult['files'] as Map<String, dynamic>?)?.cast<String, String>() ??
+            {};
+
+    if (remoteSessionId == null || fileTokens.isEmpty) {
+      session.state = TransferState.completed;
+      session.progress = 1.0;
+      _progressController.add(session);
+      return;
+    }
+
+    // Step 2: Upload each file
+    session.state = TransferState.transferring;
+    _progressController.add(session);
+
+    int completedFiles = 0;
+    final totalFiles = fileTokens.length;
+
+    for (final entry in fileTokens.entries) {
+      final fileId = entry.key;
+      final token = entry.value;
+
+      if (session.state == TransferState.cancelled) break;
+
+      final fileInfo = fileIdMap[fileId];
+      if (fileInfo == null) continue;
+
+      try {
+        await _uploadFile(
+          client: client,
+          host: peer.host,
+          port: peer.port,
+          sessionId: remoteSessionId,
+          fileId: fileId,
+          token: token,
+          fileInfo: fileInfo,
+          onProgress: (progress) {
+            final overallProgress =
+                (completedFiles + progress) / totalFiles;
+            session.progress = overallProgress.clamp(0.0, 1.0);
+            _progressController.add(session);
+          },
+        );
+        completedFiles++;
+      } catch (e) {
+        _logger.warning('Failed to upload file ${fileInfo.fileName}: $e');
+        session.state = TransferState.failed;
+        session.errorMessage = 'Upload failed for ${fileInfo.fileName}: $e';
+        _progressController.add(session);
+        return;
+      }
+    }
+
+    if (session.state == TransferState.transferring) {
+      session.state = TransferState.completed;
+      session.progress = 1.0;
+      _progressController.add(session);
+      _logger.info('Transfer ${session.transferId} completed successfully');
+    }
+  }
+
+  /// Upload a single file to the receiver.
+  Future<void> _uploadFile({
+    required HttpClient client,
+    required String host,
+    required int port,
+    required String sessionId,
+    required String fileId,
+    required String token,
+    required TransferFileInfo fileInfo,
+    required void Function(double progress) onProgress,
+  }) async {
+    final uploadUri = Uri.parse(
+      'https://$host:$port/api/localsend/v2/upload'
+      '?sessionId=${Uri.encodeComponent(sessionId)}'
+      '&fileId=${Uri.encodeComponent(fileId)}'
+      '&token=${Uri.encodeComponent(token)}',
+    );
+
+    final request = await client.postUrl(uploadUri);
+    request.headers.contentType = ContentType.binary;
+
+    final file = File(fileInfo.filePath);
+    final fileSize = await file.length();
+    request.contentLength = fileSize;
+
+    // Stream file content with progress reporting
+    int bytesSent = 0;
+    final fileStream = file.openRead();
+
+    await for (final chunk in fileStream) {
+      request.add(chunk);
+      bytesSent += chunk.length;
+      if (fileSize > 0) {
+        onProgress(bytesSent / fileSize);
+      }
+    }
+
+    final response = await request.close();
+    await response.drain<void>();
+
+    if (response.statusCode != HttpStatus.ok) {
+      throw HttpException(
+        'Upload failed with status ${response.statusCode}',
+        uri: uploadUri,
+      );
+    }
+  }
+
+  /// Cancel an active transfer.
+  bool cancelTransfer(String transferId) {
+    final session = _activeSessions[transferId];
+    if (session == null) return false;
+    if (session.state == TransferState.completed ||
+        session.state == TransferState.cancelled) {
+      return false;
+    }
+    session.state = TransferState.cancelled;
+    _progressController.add(session);
+    return true;
+  }
+
+  TransferSession? getSession(String transferId) =>
+      _activeSessions[transferId];
+
+  // --- Receive handlers ---
+
+  Future<TransferDecision> _handleIncomingRequest(
+      IncomingTransferRequest request) async {
+    // Check bundle ID restrictions
+    if (request.bundleId != null &&
+        _allowedBundleIds.isNotEmpty &&
+        !_allowedBundleIds.contains(request.bundleId)) {
+      _logger.info(
+        'Rejecting transfer from ${request.senderAlias}: '
+        'bundleId ${request.bundleId} not allowed',
+      );
+      return TransferDecision.decline;
+    }
+
+    switch (receivePolicy) {
+      case FileReceivePolicy.autoAccept:
+        _incomingController.add(PendingTransferRequest(
+          sessionId: request.sessionId,
+          senderAlias: request.senderAlias,
+          senderDeviceId: request.senderFingerprint,
+          files: request.files
+              .map((f) => PendingFileEntry(
+                    fileId: f.fileId,
+                    fileName: f.fileName,
+                    size: f.size,
+                  ))
+              .toList(),
+          autoAccepted: true,
+        ));
+        return TransferDecision.accept;
+
+      case FileReceivePolicy.requireConfirm:
+        final completer = Completer<TransferDecision>();
+        _incomingController.add(PendingTransferRequest(
+          sessionId: request.sessionId,
+          senderAlias: request.senderAlias,
+          senderDeviceId: request.senderFingerprint,
+          files: request.files
+              .map((f) => PendingFileEntry(
+                    fileId: f.fileId,
+                    fileName: f.fileName,
+                    size: f.size,
+                  ))
+              .toList(),
+          autoAccepted: false,
+          decisionCompleter: completer,
+        ));
+        return completer.future.timeout(
+          const Duration(seconds: 60),
+          onTimeout: () => TransferDecision.decline,
+        );
+    }
+  }
+
+  void _handleFileReceived(String sessionId, String fileId, String path) {
+    _logger.info('File received in session $sessionId: $path');
+  }
+
+  void _handleReceiveProgress(
+      String sessionId, String fileId, double progress) {
+    // Could emit progress events for receive sessions as well
+  }
+
+  void _handleTransferError(String sessionId, String error) {
+    _logger.warning('Transfer error in session $sessionId: $error');
+  }
+
+  void dispose() {
+    stop();
+    _incomingController.close();
+    _progressController.close();
+  }
+}
+
+/// Pending incoming file transfer request awaiting user decision.
+class PendingTransferRequest {
+  final String sessionId;
+  final String senderAlias;
+  final String senderDeviceId;
+  final List<PendingFileEntry> files;
+  final bool autoAccepted;
+  final Completer<TransferDecision>? decisionCompleter;
+
+  PendingTransferRequest({
+    required this.sessionId,
+    required this.senderAlias,
+    required this.senderDeviceId,
+    required this.files,
+    this.autoAccepted = false,
+    this.decisionCompleter,
+  });
+
+  /// Accept the transfer (call from UI when policy is prompt).
+  void accept() => decisionCompleter?.complete(TransferDecision.accept);
+
+  /// Decline the transfer (call from UI when policy is prompt).
+  void decline() => decisionCompleter?.complete(TransferDecision.decline);
+}
+
+class PendingFileEntry {
+  final String fileId;
+  final String fileName;
+  final int size;
+
+  const PendingFileEntry({
+    required this.fileId,
+    required this.fileName,
+    required this.size,
+  });
+}

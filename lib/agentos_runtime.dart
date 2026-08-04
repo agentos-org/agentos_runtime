@@ -47,6 +47,10 @@ export 'src/supervisor/services/server_failure_extractor.dart';
 export 'src/locator/runtime_service_locator.dart';
 export 'src/gateway/gateway_host.dart';
 
+// Nearby Transfer
+export 'src/nearby/file_transfer_service.dart'
+    show PendingTransferRequest, PendingFileEntry;
+
 // 模型
 export 'src/model/model_repository.dart';
 export 'src/model/model_provider.dart';

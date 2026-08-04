@@ -11,10 +11,10 @@
         "crypto",
         "hive",
         "http",
-        "liteagent_sdk_dart",
         "logging",
         "path",
-        "shelf"
+        "shelf",
+        "unique_id_dart"
       ],
       "devDependencies": [
         "lints",
@@ -56,6 +56,14 @@
       "name": "lints",
       "version": "5.1.1",
       "dependencies": []
+    },
+    {
+      "name": "unique_id_dart",
+      "version": "1.0.0",
+      "dependencies": [
+        "snowflaker",
+        "uuid"
+      ]
     },
     {
       "name": "hive",
@@ -105,17 +113,6 @@
       ]
     },
     {
-      "name": "liteagent_sdk_dart",
-      "version": "0.2.9",
-      "dependencies": [
-        "dio",
-        "json_annotation",
-        "opentool_dart",
-        "retrofit",
-        "sse_client_dart"
-      ]
-    },
-    {
       "name": "agentos_api",
       "version": "0.4.0",
       "dependencies": [
@@ -126,6 +123,7 @@
         "logging",
         "opentool_daemon",
         "opentool_dart",
+        "path",
         "pub_semver",
         "shelf",
         "shelf_router",
@@ -347,7 +345,7 @@
     },
     {
       "name": "analyzer",
-      "version": "13.3.0",
+      "version": "13.2.0",
       "dependencies": [
         "_fe_analyzer_shared",
         "collection",
@@ -361,6 +359,21 @@
         "source_span",
         "watcher",
         "yaml"
+      ]
+    },
+    {
+      "name": "uuid",
+      "version": "4.5.3",
+      "dependencies": [
+        "crypto",
+        "fixnum"
+      ]
+    },
+    {
+      "name": "snowflaker",
+      "version": "1.1.0",
+      "dependencies": [
+        "meta"
       ]
     },
     {
@@ -384,55 +397,8 @@
       ]
     },
     {
-      "name": "sse_client_dart",
-      "version": "3.0.0",
-      "dependencies": [
-        "http",
-        "http_parser"
-      ]
-    },
-    {
-      "name": "opentool_dart",
-      "version": "2.0.0",
-      "dependencies": [
-        "args",
-        "dio",
-        "json_annotation",
-        "shelf",
-        "shelf_router"
-      ]
-    },
-    {
-      "name": "retrofit",
-      "version": "4.9.2",
-      "dependencies": [
-        "dio",
-        "meta"
-      ]
-    },
-    {
-      "name": "json_annotation",
-      "version": "4.12.0",
-      "dependencies": [
-        "meta"
-      ]
-    },
-    {
-      "name": "dio",
-      "version": "5.9.2",
-      "dependencies": [
-        "async",
-        "collection",
-        "dio_web_adapter",
-        "http_parser",
-        "meta",
-        "mime",
-        "path"
-      ]
-    },
-    {
       "name": "agentos_kernel",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "dependencies": [
         "cron",
         "dart_openai_sdk",
@@ -466,6 +432,28 @@
       ]
     },
     {
+      "name": "opentool_dart",
+      "version": "2.0.0",
+      "dependencies": [
+        "args",
+        "dio",
+        "json_annotation",
+        "shelf",
+        "shelf_router"
+      ]
+    },
+    {
+      "name": "liteagent_sdk_dart",
+      "version": "0.3.0",
+      "dependencies": [
+        "dio",
+        "json_annotation",
+        "opentool_dart",
+        "retrofit",
+        "sse_client_dart"
+      ]
+    },
+    {
       "name": "pub_semver",
       "version": "2.2.0",
       "dependencies": [
@@ -473,11 +461,10 @@
       ]
     },
     {
-      "name": "unique_id_dart",
-      "version": "1.0.0",
+      "name": "json_annotation",
+      "version": "4.12.0",
       "dependencies": [
-        "snowflaker",
-        "uuid"
+        "meta"
       ]
     },
     {
@@ -583,20 +570,15 @@
     },
     {
       "name": "_fe_analyzer_shared",
-      "version": "103.0.0",
+      "version": "102.0.0",
       "dependencies": [
         "meta"
       ]
     },
     {
-      "name": "dio_web_adapter",
-      "version": "2.1.2",
-      "dependencies": [
-        "dio",
-        "http_parser",
-        "meta",
-        "web"
-      ]
+      "name": "fixnum",
+      "version": "1.1.1",
+      "dependencies": []
     },
     {
       "name": "sqlite3",
@@ -652,11 +634,16 @@
       ]
     },
     {
-      "name": "uuid",
-      "version": "4.5.3",
+      "name": "dio",
+      "version": "5.9.2",
       "dependencies": [
-        "crypto",
-        "fixnum"
+        "async",
+        "collection",
+        "dio_web_adapter",
+        "http_parser",
+        "meta",
+        "mime",
+        "path"
       ]
     },
     {
@@ -668,9 +655,18 @@
       ]
     },
     {
-      "name": "snowflaker",
-      "version": "1.1.0",
+      "name": "sse_client_dart",
+      "version": "3.0.0",
       "dependencies": [
+        "http",
+        "http_parser"
+      ]
+    },
+    {
+      "name": "retrofit",
+      "version": "4.9.2",
+      "dependencies": [
+        "dio",
         "meta"
       ]
     },
@@ -713,9 +709,14 @@
       "dependencies": []
     },
     {
-      "name": "fixnum",
-      "version": "1.1.1",
-      "dependencies": []
+      "name": "dio_web_adapter",
+      "version": "2.1.2",
+      "dependencies": [
+        "dio",
+        "http_parser",
+        "meta",
+        "web"
+      ]
     },
     {
       "name": "posix",

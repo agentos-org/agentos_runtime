@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:crypto/crypto.dart';
+import 'package:hive/hive.dart';
 
 // agentos_api 同样导出了 ModelTask（task=chat/embedding/asr/tts），但 runtime
 // 的 ModelTask 还携带端口分配等本地信息，故在此隐藏 api 包的 ModelTask。
@@ -12,6 +14,10 @@ import '../model/model_provider.dart';
 import '../model/model_repository.dart'
     show ModelTask, Modality, ModelRepository;
 import '../model/model_store.dart';
+import '../nearby/peer_discovery_service.dart';
+import '../nearby/file_transfer_service.dart';
+import '../nearby/tls_certificate_manager.dart';
+import '../storage/hive_storage.dart';
 import '../storage/model_records.dart';
 import '../supervisor/services/agent_server_service.dart';
 import '../supervisor/services/embedding_service.dart';
@@ -26,7 +32,7 @@ import '../supervisor/services/whisper_service.dart';
 /// - 服务端口与状态来自 runtime 受管服务；
 /// - 远端模型来自 [ModelStore]（替代原 GetX ModelManagerController）；
 /// - 应用列表来自 [AppCatalogProvider]（desktop 注入第三方应用，embedding 为空）。
-class RuntimeServiceLocator implements AgentOSServiceLocator {
+class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocator {
   static final _logger = AppLogger.gateway;
 
   RuntimeServiceLocator({
@@ -40,6 +46,285 @@ class RuntimeServiceLocator implements AgentOSServiceLocator {
   /// 应用目录提供方（宿主可在初始化后替换）
   AppCatalogProvider get appCatalog => _appCatalog;
   set appCatalog(AppCatalogProvider provider) => _appCatalog = provider;
+
+  // =========================================================================
+  // NearbyServiceLocator implementation
+  // =========================================================================
+
+  UserProfile? _userProfile;
+  String _deviceFingerprint = '';
+  String _deviceDisplayName = '';
+  bool _nearbyTransferEnabled = false;
+  final _nearbyTransferEnabledController = StreamController<bool>.broadcast();
+
+  PeerDiscoveryService? _peerDiscoveryService;
+  FileTransferService? _fileTransferService;
+  TlsCertificateManager? _tlsCertManager;
+  String? _saveDirectory;
+
+  /// Current user profile (synchronous access for local queries).
+  UserProfile? get userProfile => _userProfile;
+
+  /// Desktop 宿主注入当前用户信息
+  void setUserProfile(UserProfile? profile) {
+    _userProfile = profile;
+    _peerDiscoveryService?.updateLocalProfile(profile);
+  }
+
+  /// Desktop 宿主注入设备指纹
+  void setDeviceFingerprint(String fingerprint) {
+    _deviceFingerprint = fingerprint;
+  }
+
+  /// Desktop 宿主注入设备显示名
+  void setDeviceDisplayName(String name) {
+    _deviceDisplayName = name;
+    _peerDiscoveryService?.updateDeviceName(name);
+  }
+
+  Future<void>? _nearbyReadyFuture;
+
+  /// Desktop 宿主更新附近传输开关
+  void setNearbyTransferEnabled(bool enabled) {
+    if (_nearbyTransferEnabled == enabled) return;
+    _nearbyTransferEnabled = enabled;
+    _nearbyTransferEnabledController.add(enabled);
+    if (enabled) {
+      _nearbyReadyFuture = _startNearbyServices();
+    } else {
+      _nearbyReadyFuture = null;
+      _stopNearbyServices();
+    }
+  }
+
+  /// Awaits until nearby services are fully started.
+  Future<void> get nearbyReady async {
+    await _nearbyReadyFuture;
+  }
+
+
+  Future<void> _startNearbyServices() async {
+    final hiveDir = HiveStorage.hiveDir;
+    final certDir = hiveDir != null
+        ? Directory(hiveDir).parent.path
+        : Directory.systemTemp.path;
+
+    _tlsCertManager ??= TlsCertificateManager(baseDir: certDir);
+    await _tlsCertManager!.initialize();
+
+    if (_deviceFingerprint.isEmpty) {
+      _deviceFingerprint = _tlsCertManager!.fingerprint;
+    }
+
+    _peerDiscoveryService ??= PeerDiscoveryService(
+      deviceFingerprint: _deviceFingerprint,
+      deviceDisplayName: _deviceDisplayName,
+      userProfile: _userProfile,
+    );
+    _peerDiscoveryService!.start();
+
+    final saveDir = _saveDirectory ?? _defaultDownloadsDir;
+    _fileTransferService ??= FileTransferService(
+      peerDiscoveryService: _peerDiscoveryService!,
+      certManager: _tlsCertManager!,
+      saveBaseDir: saveDir,
+    );
+    await _fileTransferService!.start();
+  }
+
+  static String get _defaultDownloadsDir {
+    final home = Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        Directory.systemTemp.path;
+    return '$home${Platform.pathSeparator}Downloads';
+  }
+
+  void _stopNearbyServices() {
+    _peerDiscoveryService?.stop();
+    _fileTransferService?.stop();
+  }
+
+  @override
+  Future<UserProfile?> getUserProfile() async => _userProfile;
+
+  @override
+  String get deviceFingerprint => _deviceFingerprint;
+
+  @override
+  String get deviceDisplayName => _deviceDisplayName;
+
+  @override
+  bool get nearbyTransferEnabled => _nearbyTransferEnabled;
+
+  @override
+  Stream<bool> get nearbyTransferEnabledStream =>
+      _nearbyTransferEnabledController.stream;
+
+  @override
+  List<PeerDevice> get discoveredPeers =>
+      _peerDiscoveryService?.discoveredPeers ?? const [];
+
+  @override
+  Stream<PeerDeviceEvent> get peerEventStream =>
+      _peerDiscoveryService?.peerEventStream ?? const Stream.empty();
+
+  @override
+  PeerDevice selfDeviceAsPeer({String? excludeBundleId}) {
+    final allRegs = _peerDiscoveryService?.registeredApps ?? const [];
+    final apps = allRegs
+        .where((r) => r.bundleId != excludeBundleId)
+        .map((r) => PeerApp(
+              bundleId: r.bundleId,
+              userId: r.userId,
+              username: r.username,
+              appName: r.appName,
+            ))
+        .toList();
+
+    return PeerDevice(
+      deviceId: _deviceFingerprint,
+      name: _userProfile?.name ?? _deviceDisplayName,
+      avatarBase64: _userProfile?.avatarBase64,
+      deviceName: _deviceDisplayName,
+      deviceType: 'desktop',
+      host: '127.0.0.1',
+      port: PeerDiscoveryService.multicastPort,
+      apps: apps,
+    );
+  }
+
+  @override
+  void registerDiscoveryApp(DiscoveryRegistration registration) {
+    _peerDiscoveryService?.registerApp(registration);
+  }
+
+  @override
+  void unregisterDiscoveryApp(String bundleId) {
+    _peerDiscoveryService?.unregisterApp(bundleId);
+  }
+
+  @override
+  List<DiscoveryRegistration> get registeredApps =>
+      _peerDiscoveryService?.registeredApps ?? const [];
+
+  @override
+  Future<TransferSession> sendFiles({
+    required String targetDeviceId,
+    required String bundleId,
+    required List<TransferFileInfo> files,
+    String? userId,
+  }) async {
+    if (_fileTransferService == null) {
+      return TransferSession(
+        transferId: 'err-${DateTime.now().millisecondsSinceEpoch}',
+        targetDeviceId: targetDeviceId,
+        bundleId: bundleId,
+        userId: userId,
+        files: files,
+        state: TransferState.failed,
+        errorMessage: 'Transfer service not running',
+      );
+    }
+    return _fileTransferService!.sendFiles(
+      targetDeviceId: targetDeviceId,
+      bundleId: bundleId,
+      files: files,
+      userId: userId,
+    );
+  }
+
+  /// Transfer progress stream for UI monitoring.
+  Stream<TransferSession>? get fileTransferProgressStream =>
+      _fileTransferService?.progressStream;
+
+  // --- Transfer History (scoped by deviceId:userId) ---
+
+  String _historyScope(String? userId) =>
+      '$_deviceFingerprint:${userId ?? ''}';
+
+  /// Add a completed transfer to history.
+  Future<void> addTransferHistory(TransferHistoryRecord record,
+      {String? userId}) async {
+    if (!HiveStorage.isInitialized) return;
+    final box = HiveStorage.transferHistoryBox;
+    final scope = _historyScope(userId);
+    final list = _loadTransferHistory(box, scope);
+    list.insert(0, record);
+    await box.put(scope, jsonEncode(list.map((r) => r.toJson()).toList()));
+  }
+
+  /// Get transfer history, newest first.
+  List<TransferHistoryRecord> getTransferHistory({String? userId}) {
+    if (!HiveStorage.isInitialized) return [];
+    final box = HiveStorage.transferHistoryBox;
+    return _loadTransferHistory(box, _historyScope(userId));
+  }
+
+  /// Delete a single history record.
+  Future<bool> deleteTransferHistory(String recordId,
+      {String? userId}) async {
+    if (!HiveStorage.isInitialized) return false;
+    final box = HiveStorage.transferHistoryBox;
+    final scope = _historyScope(userId);
+    final list = _loadTransferHistory(box, scope);
+    final before = list.length;
+    list.removeWhere((r) => r.id == recordId);
+    if (list.length == before) return false;
+    await box.put(scope, jsonEncode(list.map((r) => r.toJson()).toList()));
+    return true;
+  }
+
+  /// Clear all history for current device scope.
+  Future<void> clearTransferHistory({String? userId}) async {
+    if (!HiveStorage.isInitialized) return;
+    final box = HiveStorage.transferHistoryBox;
+    await box.delete(_historyScope(userId));
+  }
+
+  List<TransferHistoryRecord> _loadTransferHistory(
+      Box<String> box, String scope) {
+    final raw = box.get(scope);
+    if (raw == null) return [];
+    try {
+      final list = jsonDecode(raw) as List;
+      return list
+          .map((e) =>
+              TransferHistoryRecord.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (e) {
+      _logger.warning('Failed to parse transfer history for $scope: $e');
+      return [];
+    }
+  }
+
+  @override
+  void setReceivePolicy(FileReceivePolicy policy) {
+    _fileTransferService?.receivePolicy = policy;
+  }
+
+  @override
+  void setSaveDirectory(String path) {
+    _saveDirectory = path;
+    _fileTransferService?.saveBaseDir = path;
+  }
+
+  @override
+  Stream<IncomingTransferEvent> get incomingTransferStream =>
+      _fileTransferService?.pendingTransferStream.map((req) =>
+          IncomingTransferEvent(
+            transferId: req.sessionId,
+            fromDeviceId: req.senderDeviceId,
+            fromName: req.senderAlias,
+            sourceBundleId: '',
+            files: req.files
+                .map((f) => ReceivedFileInfo(
+                      fileName: f.fileName,
+                      size: f.size,
+                      savedPath: '',
+                    ))
+                .toList(),
+          )) ??
+      const Stream.empty();
 
   final _serviceStatusController =
       StreamController<ServiceStatusEvent>.broadcast();
