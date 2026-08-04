@@ -127,11 +127,15 @@ class PeerDiscoveryService {
       if (r.avatarUrl != null) 'avatarUrl': r.avatarUrl,
     }).toList();
 
+    final effectiveDisplayName = _deviceDisplayName.isNotEmpty
+        ? _deviceDisplayName
+        : Platform.localHostname;
+
     final message = jsonEncode({
       'type': 'announce',
       'fingerprint': deviceFingerprint,
-      'alias': _userProfile?.name ?? _deviceDisplayName,
-      'deviceModel': _deviceDisplayName,
+      'alias': _userProfile?.name ?? effectiveDisplayName,
+      'deviceModel': effectiveDisplayName,
       'deviceType': _getDeviceType(),
       'port': multicastPort,
       'protocol': 'https',
