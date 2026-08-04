@@ -354,35 +354,45 @@ class TransferHttpServer {
   }
 
   Future<String> _getSavePath(String sessionId, String fileName) async {
-    final dir = Directory(_saveBaseDir);
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
+    final candidate = p.join(_saveBaseDir, fileName);
+    final parentDir = Directory(p.dirname(candidate));
+    if (!await parentDir.exists()) {
+      await parentDir.create(recursive: true);
     }
 
-    final baseName = p.basenameWithoutExtension(fileName);
-    final ext = p.extension(fileName);
-    var candidate = p.join(_saveBaseDir, fileName);
+    if (!await File(candidate).exists()) return candidate;
 
-    // macOS-style rename: "file 2.txt", "file 3.txt", ...
+    // macOS-style rename on the leaf name only: "file 2.txt", ...
+    final leafBase = p.basenameWithoutExtension(candidate);
+    final ext = p.extension(candidate);
+    final dir = p.dirname(candidate);
     var counter = 2;
-    while (await File(candidate).exists()) {
-      candidate = p.join(_saveBaseDir, '$baseName $counter$ext');
+    var renamed = p.join(dir, '$leafBase $counter$ext');
+    while (await File(renamed).exists()) {
       counter++;
+      renamed = p.join(dir, '$leafBase $counter$ext');
     }
-    return candidate;
+    return renamed;
   }
 
-  /// Sanitize file name to prevent path traversal attacks (CVE-2025-27142).
+  /// Sanitize file path to prevent path traversal while preserving directory
+  /// structure. Each segment is cleaned individually; `..` and backslash are
+  /// rejected, but forward-slash separators are kept so folder hierarchy
+  /// survives the transfer.
   String _sanitizeFileName(String name) {
-    // Remove directory separators and path traversal
-    var sanitized = name.replaceAll(RegExp(r'[/\\]'), '_');
-    sanitized = sanitized.replaceAll('..', '_');
-    // Remove leading dots (hidden files)
-    while (sanitized.startsWith('.')) {
-      sanitized = sanitized.substring(1);
+    final normalized = name.replaceAll('\\', '/');
+    final segments = normalized.split('/').where((s) => s.isNotEmpty).toList();
+    final clean = <String>[];
+    for (var seg in segments) {
+      seg = seg.replaceAll('..', '_');
+      while (seg.startsWith('.')) {
+        seg = seg.substring(1);
+      }
+      if (seg.isEmpty) seg = '_';
+      clean.add(seg);
     }
-    if (sanitized.isEmpty) sanitized = 'unnamed_file';
-    return sanitized;
+    if (clean.isEmpty) return 'unnamed_file';
+    return clean.join('/');
   }
 
   String _generateSessionId() {

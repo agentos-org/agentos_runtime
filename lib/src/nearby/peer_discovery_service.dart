@@ -124,6 +124,7 @@ class PeerDiscoveryService {
       if (r.userId != null) 'userId': r.userId,
       if (r.username != null) 'username': r.username,
       if (r.appName != null) 'appName': r.appName,
+      if (r.avatarUrl != null) 'avatarUrl': r.avatarUrl,
     }).toList();
 
     final message = jsonEncode({
@@ -135,8 +136,8 @@ class PeerDiscoveryService {
       'port': multicastPort,
       'protocol': 'https',
       'version': '2.1',
-      if (_userProfile?.avatarBase64 != null)
-        'avatarBase64': _userProfile!.avatarBase64,
+      if (_userProfile?.avatarUrl != null)
+        'avatarUrl': _userProfile!.avatarUrl,
       'apps': appsPayload,
     });
 
@@ -173,7 +174,7 @@ class PeerDiscoveryService {
       final device = PeerDevice(
         deviceId: fingerprint,
         name: message['alias'] as String? ?? 'Unknown',
-        avatarBase64: message['avatarBase64'] as String?,
+        avatarUrl: message['avatarUrl'] as String?,
         deviceName: message['deviceModel'] as String? ?? 'Unknown Device',
         deviceType: message['deviceType'] as String? ?? 'desktop',
         host: datagram.address.address,

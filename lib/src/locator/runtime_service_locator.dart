@@ -184,7 +184,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     return PeerDevice(
       deviceId: _deviceFingerprint,
       name: _userProfile?.name ?? _deviceDisplayName,
-      avatarBase64: _userProfile?.avatarBase64,
+      avatarUrl: _userProfile?.avatarUrl,
       deviceName: _deviceDisplayName,
       deviceType: 'desktop',
       host: '127.0.0.1',
