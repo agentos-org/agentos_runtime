@@ -320,24 +320,43 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     _fileTransferService?.saveBaseDir = path;
   }
 
+  final Map<String, PendingTransferRequest> _pendingTransferRequests = {};
+
   @override
   Stream<IncomingTransferEvent> get incomingTransferStream =>
-      _fileTransferService?.pendingTransferStream.map((req) =>
-          IncomingTransferEvent(
-            transferId: req.sessionId,
-            fromDeviceId: req.senderDeviceId,
-            fromName: req.senderAlias,
-            sourceBundleId: req.senderBundleId ?? '',
-            targetBundleId: req.targetBundleId,
-            files: req.files
-                .map((f) => ReceivedFileInfo(
-                      fileName: f.fileName,
-                      size: f.size,
-                      savedPath: '',
-                    ))
-                .toList(),
-          )) ??
+      _fileTransferService?.pendingTransferStream.map((req) {
+        if (!req.autoAccepted) {
+          _pendingTransferRequests[req.sessionId] = req;
+        }
+        return IncomingTransferEvent(
+          transferId: req.sessionId,
+          fromDeviceId: req.senderDeviceId,
+          fromName: req.senderAlias,
+          sourceBundleId: req.senderBundleId ?? '',
+          targetBundleId: req.targetBundleId,
+          autoAccepted: req.autoAccepted,
+          files: req.files
+              .map((f) => ReceivedFileInfo(
+                    fileName: f.fileName,
+                    size: f.size,
+                    savedPath: '',
+                  ))
+              .toList(),
+        );
+      }) ??
       const Stream.empty();
+
+  @override
+  bool respondToTransfer(String transferId, bool accept) {
+    final req = _pendingTransferRequests.remove(transferId);
+    if (req == null) return false;
+    if (accept) {
+      req.accept();
+    } else {
+      req.decline();
+    }
+    return true;
+  }
 
   final _serviceStatusController =
       StreamController<ServiceStatusEvent>.broadcast();
