@@ -44,6 +44,12 @@
       "languageVersion": "3.4"
     },
     {
+      "name": "basic_utils",
+      "rootUri": "file:///Users/zm/.pub-cache/hosted/pub.dev/basic_utils-5.8.2",
+      "packageUri": "lib/",
+      "languageVersion": "2.18"
+    },
+    {
       "name": "boolean_selector",
       "rootUri": "file:///Users/zm/.pub-cache/hosted/pub.dev/boolean_selector-2.1.2",
       "packageUri": "lib/",
@@ -276,6 +282,12 @@
       "rootUri": "file:///Users/zm/.pub-cache/hosted/pub.dev/path-1.9.1",
       "packageUri": "lib/",
       "languageVersion": "3.4"
+    },
+    {
+      "name": "pointycastle",
+      "rootUri": "file:///Users/zm/.pub-cache/hosted/pub.dev/pointycastle-4.0.0",
+      "packageUri": "lib/",
+      "languageVersion": "3.2"
     },
     {
       "name": "pool",

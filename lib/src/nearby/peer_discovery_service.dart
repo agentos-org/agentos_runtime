@@ -62,6 +62,24 @@ class PeerDiscoveryService {
 
   void updateLocalProfile(UserProfile? profile) {
     _userProfile = profile;
+    _refreshRegisteredAppsProfile(profile);
+    if (_running) _announce();
+  }
+
+  void _refreshRegisteredAppsProfile(UserProfile? profile) {
+    final updatedEntries = <String, DiscoveryRegistration>{};
+    for (final entry in _registeredApps.entries) {
+      final reg = entry.value;
+      updatedEntries[entry.key] = DiscoveryRegistration(
+        bundleId: reg.bundleId,
+        userId: reg.userId,
+        username: profile?.name ?? reg.username,
+        appName: reg.appName,
+        avatarUrl: profile?.avatarUrl ?? reg.avatarUrl,
+        receivePolicy: reg.receivePolicy,
+      );
+    }
+    _registeredApps.addAll(updatedEntries);
   }
 
   void updateDeviceName(String name) {

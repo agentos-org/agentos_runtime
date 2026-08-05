@@ -56,6 +56,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   String _deviceDisplayName = '';
   bool _nearbyTransferEnabled = false;
   final _nearbyTransferEnabledController = StreamController<bool>.broadcast();
+  final _userProfileChangedController =
+      StreamController<UserProfile?>.broadcast();
 
   PeerDiscoveryService? _peerDiscoveryService;
   FileTransferService? _fileTransferService;
@@ -69,6 +71,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   void setUserProfile(UserProfile? profile) {
     _userProfile = profile;
     _peerDiscoveryService?.updateLocalProfile(profile);
+    _userProfileChangedController.add(profile);
   }
 
   /// Desktop 宿主注入设备指纹
@@ -146,6 +149,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
 
   @override
   Future<UserProfile?> getUserProfile() async => _userProfile;
+
+  @override
+  Stream<UserProfile?> get userProfileChangedStream =>
+      _userProfileChangedController.stream;
 
   @override
   String get deviceFingerprint => _deviceFingerprint;

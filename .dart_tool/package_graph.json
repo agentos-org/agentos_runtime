@@ -8,11 +8,13 @@
       "version": "0.4.1",
       "dependencies": [
         "agentos_api",
+        "basic_utils",
         "crypto",
         "hive",
         "http",
         "logging",
         "path",
+        "pointycastle",
         "shelf",
         "unique_id_dart"
       ],
@@ -71,6 +73,14 @@
       "dependencies": [
         "crypto",
         "meta"
+      ]
+    },
+    {
+      "name": "pointycastle",
+      "version": "4.0.0",
+      "dependencies": [
+        "collection",
+        "convert"
       ]
     },
     {
@@ -383,6 +393,13 @@
       "dependencies": []
     },
     {
+      "name": "convert",
+      "version": "3.1.2",
+      "dependencies": [
+        "typed_data"
+      ]
+    },
+    {
       "name": "web",
       "version": "1.1.1",
       "dependencies": []
@@ -545,13 +562,6 @@
       "name": "mime",
       "version": "2.0.0",
       "dependencies": []
-    },
-    {
-      "name": "convert",
-      "version": "3.1.2",
-      "dependencies": [
-        "typed_data"
-      ]
     },
     {
       "name": "cli_config",
@@ -733,6 +743,17 @@
       "version": "2.3.1",
       "dependencies": [
         "web"
+      ]
+    },
+    {
+      "name": "basic_utils",
+      "version": "5.8.2",
+      "dependencies": [
+        "archive",
+        "http",
+        "json_annotation",
+        "logging",
+        "pointycastle"
       ]
     }
   ],
