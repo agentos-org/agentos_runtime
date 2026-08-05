@@ -161,8 +161,9 @@ await runtime.stop();
 | **Gateway** | `GatewayHost` | In-process shelf server, Kernel boot, syncing service/app/model changes to the Kernel |
 | **Service orchestration** | `ServiceSupervisor` | Unified lifecycle management for background services (the former desktop DaemonManager) |
 | **Managed services** | `AgentServerService` / `OpentoolDaemonService` / `EmbeddingService` / `LlamaService` / `WhisperService` / `TtsService` | Start/stop and status of external service subprocesses |
-| **Service locator** | `RuntimeServiceLocator` | Implements `AgentOSServiceLocator`, exposing ports/status/models/apps to the Kernel |
+| **Service locator** | `RuntimeServiceLocator` | Implements `AgentOSServiceLocator`, exposing ports/status/models/apps/nearby to the Kernel |
 | **App catalog** | `AppCatalogProvider` / `EmptyAppCatalog` | Source of third-party app metadata; embedded uses the empty impl to exclude third-party apps |
+| **Nearby** | `PeerDiscoveryService` / `FileTransferService` / `TlsCertificateManager` / `TransferHttpServer` | Device discovery via mDNS/TLS, secure file transfer with confirmation, TLS certificate management (uses `basic_utils`), transfer HTTP server |
 | **Models** | `ModelStore` / `ModelRepository` / `ModelProvider` | Model catalog, download/import, running instances, compatibility evaluation, auto-run |
 | **Storage** | `HiveStorage` / `ModelRecords` | Hive-based persistence |
 | **Data migration** | `MigrationRunner` / `allMigrations` | Versioned data migration (currently 0.3.4 / 0.3.7 / 0.4.0) |
@@ -213,6 +214,7 @@ Notifications (`RuntimeNotification`) use i18n keys (`titleKey` / `messageKey` /
 | `shelf` | In-process HTTP server |
 | `http` | HTTP client |
 | `hive` | Local persistence |
+| `basic_utils` | TLS certificate generation (replaces openssl dependency) |
 | `crypto` / `path` / `logging` | Infrastructure |
 
 > `agentos-kernel` is pulled in transitively through the host's dependencies (`lib/kernel.dart` forwards its public APIs).

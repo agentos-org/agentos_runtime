@@ -160,8 +160,9 @@ await runtime.stop();
 | **Gateway** | `GatewayHost` | in-process shelf server、Kernel 引导、服务/应用/模型变更向 Kernel 同步 |
 | **服务编排** | `ServiceSupervisor` | 统一管理后台服务生命周期（原桌面 DaemonManager 下沉） |
 | **受管服务** | `AgentServerService` / `OpentoolDaemonService` / `EmbeddingService` / `LlamaService` / `WhisperService` / `TtsService` | 各外部服务子进程的启停与状态 |
-| **服务定位器** | `RuntimeServiceLocator` | 实现 `AgentOSServiceLocator`，向 Kernel 暴露端口/状态/模型/应用 |
+| **服务定位器** | `RuntimeServiceLocator` | 实现 `AgentOSServiceLocator`，向 Kernel 暴露端口/状态/模型/应用/附近设备 |
 | **应用目录** | `AppCatalogProvider` / `EmptyAppCatalog` | 第三方应用元数据来源；嵌入式用空实现排除第三方应用 |
+| **附近** | `PeerDiscoveryService` / `FileTransferService` / `TlsCertificateManager` / `TransferHttpServer` | 通过 mDNS/TLS 发现设备、带确认的安全文件传输、TLS 证书管理（使用 `basic_utils`）、传输 HTTP 服务器 |
 | **模型** | `ModelStore` / `ModelRepository` / `ModelProvider` | 模型清单、下载/导入、运行实例、兼容性评估、自动运行 |
 | **存储** | `HiveStorage` / `ModelRecords` | 基于 Hive 的持久化 |
 | **数据迁移** | `MigrationRunner` / `allMigrations` | 版本化数据迁移（当前含 0.3.4 / 0.3.7 / 0.4.0） |
@@ -212,6 +213,7 @@ await runtime.stop();
 | `shelf` | in-process HTTP server |
 | `http` | HTTP 客户端 |
 | `hive` | 本地持久化 |
+| `basic_utils` | TLS 证书生成（替代 openssl 依赖） |
 | `crypto` / `path` / `logging` | 基础设施 |
 
 > `agentos-kernel` 通过宿主的依赖传递引入（`lib/kernel.dart` 转发其公共 API）。
