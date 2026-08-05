@@ -185,15 +185,15 @@ class PeerDiscoveryService {
           .whereType<PeerApp>()
           .toList() ?? const <PeerApp>[];
 
-      _logger.info(
-        'Received announce from ${datagram.address.address}:$port '
-        '| fingerprint=$fingerprint '
-        '| alias="$alias" '
-        '| deviceModel="$deviceModel" '
-        '| deviceType=$deviceType '
-        '| avatarUrl=${avatarUrl ?? "null"} '
-        '| apps=${apps.map((a) => a.bundleId).join(",")}',
-      );
+      // _logger.info(
+      //   'Received announce from ${datagram.address.address}:$port '
+      //   '| fingerprint=$fingerprint '
+      //   '| alias="$alias" '
+      //   '| deviceModel="$deviceModel" '
+      //   '| deviceType=$deviceType '
+      //   '| avatarUrl=${avatarUrl ?? "null"} '
+      //   '| apps=${apps.map((a) => a.bundleId).join(",")}',
+      // );
 
       final device = PeerDevice(
         deviceId: fingerprint,
