@@ -1,15 +1,21 @@
+import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
-import 'dart:typed_data';
 
+import 'package:basic_utils/basic_utils.dart';
+import 'package:crypto/crypto.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
+import 'package:pointycastle/pointycastle.dart' as pc;
 
 /// Manages self-signed TLS certificates for secure local file transfer.
 ///
 /// Each AgentOS instance generates a unique self-signed certificate on first run.
 /// The certificate's SHA-256 fingerprint is used as device identity verification
 /// (fingerprint pinning) instead of CA trust.
+///
+/// All certificate generation is done in pure Dart (via basic_utils / pointycastle),
+/// so it works on all platforms without depending on openssl, PowerShell, or any
+/// other host tool.
 class TlsCertificateManager {
   static final Logger _logger = Logger('TlsCertificateManager');
 
@@ -48,7 +54,15 @@ class TlsCertificateManager {
   }
 
   /// Get a SecurityContext configured with our self-signed certificate (for server).
-  SecurityContext getServerSecurityContext() {
+  /// Returns null if certificate files are missing.
+  SecurityContext? getServerSecurityContext() {
+    if (_certPath == null ||
+        _keyPath == null ||
+        !File(_certPath!).existsSync() ||
+        !File(_keyPath!).existsSync()) {
+      _logger.warning('TLS证书文件缺失，无法创建安全上下文');
+      return null;
+    }
     final ctx = SecurityContext();
     ctx.useCertificateChain(_certPath!);
     ctx.usePrivateKey(_keyPath!);
@@ -73,100 +87,65 @@ class TlsCertificateManager {
     return certDir;
   }
 
-  /// Generate a self-signed certificate using openssl CLI (available on macOS/Linux).
-  /// Falls back to a Dart-native RSA key pair with a minimal X.509 wrapper on other platforms.
+  /// Pure-Dart self-signed certificate generation using basic_utils.
+  /// Works on all platforms (macOS, Linux, Windows) with no external tools.
   Future<void> _generateSelfSignedCertificate() async {
-    _logger.info('Generating new self-signed TLS certificate...');
+    _logger.info('Generating new self-signed TLS certificate (pure Dart)...');
 
-    if (Platform.isMacOS || Platform.isLinux) {
-      await _generateWithOpenssl();
-    } else {
-      await _generateDartNative();
-    }
-  }
-
-  Future<void> _generateWithOpenssl() async {
-    final result = await Process.run('openssl', [
-      'req',
-      '-x509',
-      '-newkey', 'ec',
-      '-pkeyopt', 'ec_paramgen_curve:prime256v1',
-      '-nodes',
-      '-days', '3650',
-      '-subj', '/CN=AgentOS Transfer/O=AgentOS',
-      '-keyout', _keyPath!,
-      '-out', _certPath!,
-    ]);
-
-    if (result.exitCode != 0) {
-      _logger.warning('openssl failed (${result.exitCode}): ${result.stderr}');
-      await _generateDartNative();
-    }
-  }
-
-  /// Dart-native fallback: generate a minimal self-signed cert.
-  /// Uses RSA with a pre-built DER structure for simplicity.
-  Future<void> _generateDartNative() async {
-    // For platforms without openssl, generate a minimal RSA key pair
-    // and self-signed certificate using Dart's built-in capabilities.
-    // This is a simplified approach using a pre-generated structure.
-    final random = Random.secure();
-    final serialBytes = Uint8List(16);
-    for (var i = 0; i < serialBytes.length; i++) {
-      serialBytes[i] = random.nextInt(256);
-    }
-
-    // On Windows, try PowerShell's New-SelfSignedCertificate or certutil
-    if (Platform.isWindows) {
-      final result = await Process.run('powershell', [
-        '-Command',
-        '''
-\$cert = New-SelfSignedCertificate -DnsName "AgentOS Transfer" -CertStoreLocation "Cert:\\CurrentUser\\My" -NotAfter (Get-Date).AddYears(10) -KeyAlgorithm ECDSA_nistP256
-\$pwd = ConvertTo-SecureString -String "temp" -Force -AsPlainText
-Export-PfxCertificate -Cert \$cert -FilePath "$_keyPath.pfx" -Password \$pwd
-openssl pkcs12 -in "$_keyPath.pfx" -out "$_certPath" -clcerts -nokeys -passin pass:temp
-openssl pkcs12 -in "$_keyPath.pfx" -out "$_keyPath" -nocerts -nodes -passin pass:temp
-Remove-Item "$_keyPath.pfx"
-Remove-Item -Path "Cert:\\CurrentUser\\My\\\$(\$cert.Thumbprint)"
-'''
-      ]);
-      if (result.exitCode == 0) return;
-    }
-
-    // Ultimate fallback: write a placeholder that will fail gracefully
-    _logger.severe(
-      'Cannot generate TLS certificate on this platform. '
-      'File transfer will not work.',
-    );
-    await File(_certPath!).writeAsString('');
-    await File(_keyPath!).writeAsString('');
-  }
-
-  Future<String> _computeFingerprint() async {
     try {
-      final result = await Process.run('openssl', [
-        'x509',
-        '-in', _certPath!,
-        '-noout',
-        '-fingerprint',
-        '-sha256',
-      ]);
-      if (result.exitCode == 0) {
-        // Output: SHA256 Fingerprint=AA:BB:CC:...
-        final output = (result.stdout as String).trim();
-        final fp = output.split('=').last.replaceAll(':', '').toLowerCase();
-        return fp;
-      }
-    } catch (_) {}
+      final keyPair = CryptoUtils.generateRSAKeyPair(keySize: 2048);
+      final privateKey = keyPair.privateKey as pc.RSAPrivateKey;
+      final publicKey = keyPair.publicKey as pc.RSAPublicKey;
 
-    // Fallback: use file content hash
-    final certContent = await File(_certPath!).readAsBytes();
-    if (certContent.isEmpty) return 'unknown';
-    // Simple hash for identification
-    var hash = 0;
-    for (final b in certContent) {
-      hash = (hash * 31 + b) & 0xFFFFFFFF;
+      final dn = {
+        'CN': 'AgentOS Transfer',
+        'O': 'AgentOS',
+      };
+      final csr = X509Utils.generateRsaCsrPem(dn, privateKey, publicKey);
+
+      final certPem = X509Utils.generateSelfSignedCertificate(
+        privateKey,
+        csr,
+        3650,
+        serialNumber: DateTime.now().millisecondsSinceEpoch.toString(),
+      );
+
+      final keyPem = CryptoUtils.encodeRSAPrivateKeyToPem(privateKey);
+
+      await File(_certPath!).writeAsString(certPem);
+      await File(_keyPath!).writeAsString(keyPem);
+
+      _logger.info('Self-signed TLS certificate generated successfully');
+    } catch (e, st) {
+      _logger.severe('Failed to generate TLS certificate: $e', e, st);
+      rethrow;
     }
-    return hash.toRadixString(16).padLeft(8, '0');
+  }
+
+  /// Compute SHA-256 fingerprint from the certificate DER bytes (pure Dart).
+  Future<String> _computeFingerprint() async {
+    final certFile = File(_certPath!);
+    if (!await certFile.exists()) return 'unknown';
+    final certPem = await certFile.readAsString();
+    if (certPem.trim().isEmpty) return 'unknown';
+
+    try {
+      final derBytes = _pemToBytes(certPem);
+      final digest = sha256.convert(derBytes);
+      return digest.toString();
+    } catch (e) {
+      _logger.warning('Failed to compute certificate fingerprint: $e');
+      return 'unknown';
+    }
+  }
+
+  /// Extract DER bytes from a PEM-encoded certificate.
+  static List<int> _pemToBytes(String pem) {
+    final lines = pem
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty && !l.startsWith('-----'))
+        .join();
+    return base64.decode(lines);
   }
 }

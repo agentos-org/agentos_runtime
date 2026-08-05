@@ -108,8 +108,13 @@ class TransferHttpServer {
   Future<void> start() async {
     if (_server != null) return;
 
+    final ctx = _certManager.getServerSecurityContext();
+    if (ctx == null) {
+      _logger.severe('TLS证书不可用，无法启动传输服务');
+      throw StateError('TLS certificate not available');
+    }
+
     try {
-      final ctx = _certManager.getServerSecurityContext();
       _server = await HttpServer.bindSecure(
         InternetAddress.anyIPv4,
         _port,
