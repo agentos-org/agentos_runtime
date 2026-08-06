@@ -84,6 +84,17 @@
       ]
     },
     {
+      "name": "basic_utils",
+      "version": "5.8.2",
+      "dependencies": [
+        "archive",
+        "http",
+        "json_annotation",
+        "logging",
+        "pointycastle"
+      ]
+    },
+    {
       "name": "crypto",
       "version": "3.0.7",
       "dependencies": [
@@ -400,6 +411,21 @@
       ]
     },
     {
+      "name": "archive",
+      "version": "4.0.9",
+      "dependencies": [
+        "path",
+        "posix"
+      ]
+    },
+    {
+      "name": "json_annotation",
+      "version": "4.12.0",
+      "dependencies": [
+        "meta"
+      ]
+    },
+    {
       "name": "web",
       "version": "1.1.1",
       "dependencies": []
@@ -476,13 +502,6 @@
       "version": "2.2.0",
       "dependencies": [
         "collection"
-      ]
-    },
-    {
-      "name": "json_annotation",
-      "version": "4.12.0",
-      "dependencies": [
-        "meta"
       ]
     },
     {
@@ -592,6 +611,15 @@
       "dependencies": []
     },
     {
+      "name": "posix",
+      "version": "6.5.0",
+      "dependencies": [
+        "ffi",
+        "meta",
+        "path"
+      ]
+    },
+    {
       "name": "lite_embeddings_sdk_dart",
       "version": "0.1.0",
       "dependencies": [
@@ -645,14 +673,6 @@
       ]
     },
     {
-      "name": "archive",
-      "version": "4.0.9",
-      "dependencies": [
-        "path",
-        "posix"
-      ]
-    },
-    {
       "name": "dio",
       "version": "5.9.2",
       "dependencies": [
@@ -695,6 +715,11 @@
       ]
     },
     {
+      "name": "ffi",
+      "version": "2.2.0",
+      "dependencies": []
+    },
+    {
       "name": "ovo",
       "version": "0.0.2",
       "dependencies": [
@@ -710,23 +735,9 @@
       ]
     },
     {
-      "name": "ffi",
-      "version": "2.2.0",
-      "dependencies": []
-    },
-    {
       "name": "clock",
       "version": "1.1.2",
       "dependencies": []
-    },
-    {
-      "name": "posix",
-      "version": "6.5.0",
-      "dependencies": [
-        "ffi",
-        "meta",
-        "path"
-      ]
     },
     {
       "name": "dio_web_adapter",
@@ -743,17 +754,6 @@
       "version": "2.3.1",
       "dependencies": [
         "web"
-      ]
-    },
-    {
-      "name": "basic_utils",
-      "version": "5.8.2",
-      "dependencies": [
-        "archive",
-        "http",
-        "json_annotation",
-        "logging",
-        "pointycastle"
       ]
     }
   ],

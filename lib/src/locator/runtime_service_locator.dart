@@ -234,13 +234,59 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         errorMessage: 'Transfer service not running',
       );
     }
-    return _fileTransferService!.sendFiles(
+    final session = await _fileTransferService!.sendFiles(
       targetDeviceId: targetDeviceId,
       bundleId: bundleId,
       files: files,
       userId: userId,
       targetBundleId: targetBundleId,
     );
+    _autoRecordSendHistory(session, targetDeviceId);
+    return session;
+  }
+
+  /// Auto-record send history when a transfer finishes.
+  void _autoRecordSendHistory(TransferSession session, String targetDeviceId) {
+    if (session.state != TransferState.completed &&
+        session.state != TransferState.failed) {
+      // Still in progress; listen for completion.
+      StreamSubscription<TransferSession>? sub;
+      sub = _fileTransferService?.progressStream.listen((update) {
+        if (update.transferId != session.transferId) return;
+        if (update.state == TransferState.completed ||
+            update.state == TransferState.failed ||
+            update.state == TransferState.cancelled) {
+          sub?.cancel();
+          _writeSendHistory(update, targetDeviceId);
+        }
+      });
+      return;
+    }
+    _writeSendHistory(session, targetDeviceId);
+  }
+
+  void _writeSendHistory(TransferSession session, String targetDeviceId) {
+    final peer = discoveredPeers
+        .where((p) => p.deviceId == targetDeviceId)
+        .firstOrNull;
+    final record = TransferHistoryRecord(
+      id: session.transferId,
+      direction: TransferDirection.send,
+      peerDeviceId: targetDeviceId,
+      peerName: peer?.name ?? targetDeviceId,
+      peerAvatarUrl: peer?.avatarUrl,
+      files: session.files
+          .map((f) => TransferHistoryFile(
+                fileName: f.fileName,
+                size: f.size,
+                filePath: f.filePath,
+              ))
+          .toList(),
+      totalSize: session.files.fold(0, (sum, f) => sum + f.size),
+      state: session.state,
+      timestamp: DateTime.now(),
+    );
+    addTransferHistory(record);
   }
 
   /// Transfer progress stream for UI monitoring.
@@ -262,12 +308,14 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       '$_deviceFingerprint:${userId ?? ''}';
 
   /// Add a completed transfer to history.
+  /// Skips duplicate records with the same [TransferHistoryRecord.id].
   Future<void> addTransferHistory(TransferHistoryRecord record,
       {String? userId}) async {
     if (!HiveStorage.isInitialized) return;
     final box = HiveStorage.transferHistoryBox;
     final scope = _historyScope(userId);
     final list = _loadTransferHistory(box, scope);
+    if (list.any((r) => r.id == record.id)) return;
     list.insert(0, record);
     await box.put(scope, jsonEncode(list.map((r) => r.toJson()).toList()));
   }
@@ -341,6 +389,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         if (!req.autoAccepted) {
           _pendingTransferRequests[req.sessionId] = req;
         }
+        _autoRecordReceiveHistory(req);
         return IncomingTransferEvent(
           transferId: req.sessionId,
           fromDeviceId: req.senderDeviceId,
@@ -358,6 +407,54 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         );
       }) ??
       const Stream.empty();
+
+  /// Auto-record receive history when an incoming transfer completes.
+  void _autoRecordReceiveHistory(PendingTransferRequest req) {
+    StreamSubscription<TransferSession>? sub;
+    sub = _fileTransferService?.progressStream.listen((session) {
+      if (session.transferId != req.sessionId) return;
+      if (session.state == TransferState.completed ||
+          session.state == TransferState.failed) {
+        sub?.cancel();
+        _writeReceiveHistory(req, session);
+      }
+    });
+  }
+
+  void _writeReceiveHistory(
+      PendingTransferRequest req, TransferSession session) {
+    String peerName = req.senderAlias;
+    String? peerAvatarUrl;
+    for (final peer in discoveredPeers) {
+      if (peer.deviceId == req.senderDeviceId) {
+        peerName = peer.name.isNotEmpty ? peer.name : req.senderHost;
+        peerAvatarUrl = peer.avatarUrl;
+        break;
+      }
+    }
+    if (peerName.isEmpty) peerName = req.senderHost;
+
+    final saveDir = _saveDirectory ?? _defaultDownloadsDir;
+    final record = TransferHistoryRecord(
+      id: session.transferId,
+      direction: TransferDirection.receive,
+      peerDeviceId: req.senderDeviceId,
+      peerName: peerName,
+      peerAvatarUrl: peerAvatarUrl,
+      files: req.files
+          .map((f) => TransferHistoryFile(
+                fileName: f.fileName,
+                size: f.size,
+                filePath: '$saveDir${Platform.pathSeparator}${f.fileName}',
+              ))
+          .toList(),
+      totalSize: req.files.fold(0, (sum, f) => sum + f.size),
+      state: session.state,
+      timestamp: DateTime.now(),
+      savedDir: saveDir,
+    );
+    addTransferHistory(record);
+  }
 
   @override
   bool respondToTransfer(String transferId, bool accept) {
