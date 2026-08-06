@@ -55,6 +55,10 @@ class OpentoolDaemonService {
 
   static final Logger _logger = AppLogger.opentoolDaemon;
 
+  /// Optional host-management credential file injected by embedded hosts.
+  /// The token itself never appears in process arguments or logs.
+  static String? hostTokenFilePath;
+
   Process? _daemonProcess;
   bool _isRunning = false;
   String? _daemonPath;
@@ -171,12 +175,17 @@ class OpentoolDaemonService {
       _logger.info('日志目录: $logDir');
 
       // 启动进程
+      final environment = <String, String>{'LOG_DIR': logDir};
+      final tokenFile = hostTokenFilePath;
+      if (tokenFile != null && tokenFile.isNotEmpty) {
+        environment['OPENTOOL_HOST_TOKEN_FILE'] = tokenFile;
+      }
       _daemonProcess = await Process.start(
         binaryPath,
         args,
         mode: ProcessStartMode.normal,
         workingDirectory: workingDir,
-        environment: {'LOG_DIR': logDir},
+        environment: environment,
       );
 
       // 监听进程输出，按来源分发到不同 Logger
