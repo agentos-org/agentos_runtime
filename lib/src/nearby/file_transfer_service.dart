@@ -30,7 +30,7 @@ class FileTransferService {
       StreamController<PendingTransferRequest>.broadcast();
   final _progressController = StreamController<TransferSession>.broadcast();
 
-  FileReceivePolicy receivePolicy = FileReceivePolicy.autoAccept;
+  final Map<String, FileReceivePolicy> _receivePolicies = {};
   final Set<String> _allowedBundleIds = {};
 
   bool _running = false;
@@ -62,6 +62,19 @@ class FileTransferService {
     _allowedBundleIds
       ..clear()
       ..addAll(bundleIds);
+  }
+
+  /// Set receive policy for a specific bundleId (or '_default' for fallback).
+  void setReceivePolicy(FileReceivePolicy policy, {String? bundleId}) {
+    _receivePolicies[bundleId ?? '_default'] = policy;
+  }
+
+  /// Get receive policy for a specific bundleId (falls back to '_default').
+  FileReceivePolicy getReceivePolicy({String? bundleId}) {
+    if (bundleId != null && _receivePolicies.containsKey(bundleId)) {
+      return _receivePolicies[bundleId]!;
+    }
+    return _receivePolicies['_default'] ?? FileReceivePolicy.autoAccept;
   }
 
   /// Start the file transfer service (receiver server + sender client).
@@ -468,7 +481,8 @@ class FileTransferService {
       return TransferDecision.accept;
     }
 
-    switch (receivePolicy) {
+    final effectivePolicy = getReceivePolicy(bundleId: request.targetBundleId);
+    switch (effectivePolicy) {
       case FileReceivePolicy.autoAccept:
         _incomingController.add(PendingTransferRequest(
           sessionId: request.sessionId,

@@ -317,8 +317,14 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   }
 
   @override
-  void setReceivePolicy(FileReceivePolicy policy) {
-    _fileTransferService?.receivePolicy = policy;
+  void setReceivePolicy(FileReceivePolicy policy, {String? bundleId}) {
+    _fileTransferService?.setReceivePolicy(policy, bundleId: bundleId);
+  }
+
+  @override
+  FileReceivePolicy getReceivePolicy({String? bundleId}) {
+    return _fileTransferService?.getReceivePolicy(bundleId: bundleId) ??
+        FileReceivePolicy.autoAccept;
   }
 
   @override
