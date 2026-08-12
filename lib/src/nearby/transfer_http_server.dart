@@ -70,6 +70,7 @@ class TransferHttpServer {
   final void Function(String sessionId, String fileId, double progress)?
       _onProgress;
   final void Function(String sessionId, String error)? _onTransferError;
+  final void Function(String sessionId)? _onSessionCancelled;
 
   HttpServer? _server;
   int _port;
@@ -96,6 +97,7 @@ class TransferHttpServer {
     void Function(String sessionId, String fileId, String path)? onFileReceived,
     void Function(String sessionId, String fileId, double progress)? onProgress,
     void Function(String sessionId, String error)? onTransferError,
+    void Function(String sessionId)? onSessionCancelled,
     int port = 53417,
   })  : _certManager = certManager,
         _onTransferRequest = onTransferRequest,
@@ -103,6 +105,7 @@ class TransferHttpServer {
         _onFileReceived = onFileReceived,
         _onProgress = onProgress,
         _onTransferError = onTransferError,
+        _onSessionCancelled = onSessionCancelled,
         _port = port;
 
   Future<void> start() async {
@@ -357,6 +360,7 @@ class TransferHttpServer {
 
     if (sessionId == _activeSessionId) {
       _onTransferError?.call(sessionId!, 'Transfer cancelled by sender');
+      _onSessionCancelled?.call(sessionId!);
       _cleanupSession();
     }
 

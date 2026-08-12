@@ -299,8 +299,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       _fileTransferService?.pendingTransferStream;
 
   /// Cancel an active file transfer.
-  bool cancelFileTransfer(String transferId) =>
-      _fileTransferService?.cancelTransfer(transferId) ?? false;
+  Future<bool> cancelFileTransfer(String transferId) async =>
+      await _fileTransferService?.cancelTransfer(transferId) ?? false;
 
   // --- Transfer History (scoped by deviceId:userId) ---
 
@@ -414,7 +414,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     sub = _fileTransferService?.progressStream.listen((session) {
       if (session.transferId != req.sessionId) return;
       if (session.state == TransferState.completed ||
-          session.state == TransferState.failed) {
+          session.state == TransferState.failed ||
+          session.state == TransferState.cancelled) {
         sub?.cancel();
         _writeReceiveHistory(req, session);
       }

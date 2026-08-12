@@ -10,6 +10,15 @@ import 'peer_discovery_service.dart';
 import 'tls_certificate_manager.dart';
 import 'transfer_http_server.dart';
 
+/// 发送会话的元信息，用于在取消时定位接收方。
+class _SendSessionMeta {
+  final String peerHost;
+  final int peerPort;
+  String? remoteSessionId;
+
+  _SendSessionMeta({required this.peerHost, required this.peerPort});
+}
+
 /// File transfer service using LocalSend-compatible HTTPS protocol.
 ///
 /// Manages file sending/receiving between AgentOS instances on the LAN.
@@ -26,6 +35,7 @@ class FileTransferService {
   HttpClient? _httpClient;
 
   final Map<String, TransferSession> _activeSessions = {};
+  final Map<String, _SendSessionMeta> _sendSessionMetas = {};
   final _incomingController =
       StreamController<PendingTransferRequest>.broadcast();
   final _progressController = StreamController<TransferSession>.broadcast();
@@ -92,6 +102,7 @@ class FileTransferService {
       onFileReceived: _handleFileReceived,
       onProgress: _handleReceiveProgress,
       onTransferError: _handleTransferError,
+      onSessionCancelled: _handleSessionCancelled,
     );
 
     try {
@@ -191,6 +202,9 @@ class FileTransferService {
       return;
     }
 
+    final meta = _SendSessionMeta(peerHost: peer.host, peerPort: peer.port);
+    _sendSessionMetas[session.transferId] = meta;
+
     // Assign file IDs for this transfer session
     final fileIdMap = <String, TransferFileInfo>{};
     for (final file in session.files) {
@@ -277,10 +291,13 @@ class FileTransferService {
         (prepareResult['files'] as Map<String, dynamic>?)?.cast<String, String>() ??
             {};
 
+    meta.remoteSessionId = remoteSessionId;
+
     if (remoteSessionId == null || fileTokens.isEmpty) {
       session.state = TransferState.completed;
       session.progress = 1.0;
       _progressController.add(session);
+      _sendSessionMetas.remove(session.transferId);
       return;
     }
 
@@ -355,13 +372,17 @@ class FileTransferService {
     }
 
     if (session.state == TransferState.cancelled) {
-      await _sendCancel(client, peer.host, peer.port, remoteSessionId);
+      // cancelTransfer() 可能已经发送了 cancel，但若 meta 已被移除则无需重复发送
+      if (_sendSessionMetas.containsKey(session.transferId)) {
+        await _sendCancel(client, peer.host, peer.port, remoteSessionId);
+      }
     } else if (session.state == TransferState.transferring) {
       session.state = TransferState.completed;
       session.progress = 1.0;
       _progressController.add(session);
       _logger.info('Transfer ${session.transferId} completed successfully');
     }
+    _sendSessionMetas.remove(session.transferId);
   }
 
   /// Upload a single file to the receiver.
@@ -433,7 +454,9 @@ class FileTransferService {
   }
 
   /// Cancel an active transfer.
-  bool cancelTransfer(String transferId) {
+  ///
+  /// 立即标记 session 为 cancelled，同时异步通知接收方取消该传输。
+  Future<bool> cancelTransfer(String transferId) async {
     final session = _activeSessions[transferId];
     if (session == null) return false;
     if (session.state == TransferState.completed ||
@@ -442,6 +465,12 @@ class FileTransferService {
     }
     session.state = TransferState.cancelled;
     _progressController.add(session);
+
+    final meta = _sendSessionMetas.remove(transferId);
+    if (meta != null && meta.remoteSessionId != null && _httpClient != null) {
+      await _sendCancel(
+          _httpClient!, meta.peerHost, meta.peerPort, meta.remoteSessionId!);
+    }
     return true;
   }
 
@@ -557,6 +586,19 @@ class FileTransferService {
 
   void _handleTransferError(String sessionId, String error) {
     _logger.warning('Transfer error in session $sessionId: $error');
+  }
+
+  /// 接收方收到发送方的 cancel 请求时，将本地接收会话标记为 cancelled。
+  void _handleSessionCancelled(String sessionId) {
+    final session = _activeSessions[sessionId];
+    if (session == null) return;
+    if (session.state == TransferState.completed ||
+        session.state == TransferState.cancelled) {
+      return;
+    }
+    session.state = TransferState.cancelled;
+    _progressController.add(session);
+    _logger.info('Receive session $sessionId cancelled by sender');
   }
 
   void dispose() {
