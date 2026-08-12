@@ -68,7 +68,7 @@ class AgentOSRuntime {
     RuntimeConfig config = const RuntimeConfig(),
     AppCatalogProvider appCatalog = const EmptyAppCatalog(),
   }) async {
-    RuntimeEnv.bind(host);
+    RuntimeEnv.bind(host, legacyDataDirs: config.legacyDataDirs);
     return AgentOSRuntime._(
       host: host,
       config: config,
@@ -188,16 +188,18 @@ class AgentOSRuntime {
 
   /// 执行版本数据迁移
   ///
-  /// 在迁移之前先初始化 Hive；0.4.0 之后的迁移会直接把旧 JSON 写入 Hive Box。
+  /// 换根导入（0.5.3）在 Hive 打开之前完成；其后按需初始化 Hive，
+  /// 再执行依赖 Hive 的版本迁移与路径重写。
   Future<void> _runMigrations() async {
     try {
-      await HiveStorage.init(host.dataDir);
-
       final runner = MigrationRunner(
         appSupportPath: host.dataDir,
+        legacyDataDirs: config.legacyDataDirs,
         migrations: allMigrations,
       );
-      final count = await runner.run();
+      final count = await runner.run(
+        ensureHive: () => HiveStorage.init(host.dataDir),
+      );
       if (count > 0) {
         _logger.info('版本迁移完成，共执行 $count 项');
       }

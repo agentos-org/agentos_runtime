@@ -17,7 +17,7 @@ enum RuntimeProfile {
 
 /// 平台宿主接口
 abstract class RuntimeHost {
-  /// 数据根目录（desktop: ApplicationSupport；embedding: 配置项指定）
+  /// 数据根目录（desktop: 精简后的 `com.litevar.agentos`；embedding: 配置项指定）
   String get dataDir;
 
   /// 外部服务二进制查找根目录列表（按优先级，可为空）
@@ -50,10 +50,18 @@ class RuntimeEnv {
   RuntimeEnv._();
 
   static RuntimeHost? _host;
+  static List<String> _legacyDataDirs = const [];
 
   /// 绑定宿主（幂等：重复绑定以最后一次为准）
-  static void bind(RuntimeHost host) {
+  ///
+  /// [legacyDataDirs] 供 0.5.3 换根迁移使用；通常由 [AgentOSRuntime.create]
+  /// 从 [RuntimeConfig] 注入，宿主实现无需感知。
+  static void bind(
+    RuntimeHost host, {
+    List<String> legacyDataDirs = const [],
+  }) {
     _host = host;
+    _legacyDataDirs = List.of(legacyDataDirs);
   }
 
   static bool get isBound => _host != null;
@@ -67,6 +75,9 @@ class RuntimeEnv {
     }
     return h;
   }
+
+  /// 旧版数据根候选（换根迁移用；未绑定时为空）
+  static List<String> get legacyDataDirs => List.unmodifiable(_legacyDataDirs);
 
   /// 数据根目录
   static String get dataDir => host.dataDir;

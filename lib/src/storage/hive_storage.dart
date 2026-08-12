@@ -62,7 +62,7 @@ class HiveStorage {
 
   /// 初始化 Hive 与所有业务 Box；幂等。
   ///
-  /// 必须在 `MigrationRunner.run()` 之前调用，确保 0.4.0 的数据迁移可以直接写入 Hive。
+  /// 由 [MigrationRunner] 在换根导入之后、首个依赖 Hive 的迁移之前调用。
   static Future<void> init(String appSupportPath) async {
     if (_initialized) return;
 

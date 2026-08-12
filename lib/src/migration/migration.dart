@@ -28,11 +28,21 @@ abstract class Migration implements Comparable<Migration> {
   /// 迁移描述（仅写入日志，不需要国际化）
   String get description;
 
+  /// 是否需要在 [migrate] 前完成 Hive 初始化
+  ///
+  /// 换根类迁移（如 0.5.3）应返回 `false`，以便在打开 Hive 之前搬迁 `hive_storage`。
+  bool get requiresHive => true;
+
   /// 执行迁移
   ///
-  /// [appSupportPath] 为 ApplicationSupportDirectory 路径，
+  /// [appSupportPath] 为规范数据根（desktop: `com.litevar.agentos`），
   /// 迁移逻辑应基于此路径操作文件和数据。
   Future<void> migrate(String appSupportPath);
+
+  /// Hive 就绪后的补充迁移（默认空操作）
+  ///
+  /// 用于换根后重写 Box 内绝对路径等必须在 Hive 打开后执行的步骤。
+  Future<void> migrateAfterHive(String appSupportPath) async {}
 
   @override
   int compareTo(Migration other) => compareVersions(version, other.version);

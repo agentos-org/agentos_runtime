@@ -20,6 +20,11 @@ class RuntimeConfig {
   /// 是否在启动后执行模型自动运行
   final bool autoRunModels;
 
+  /// 旧版数据根候选（用于 0.5.3 换根导入；embedding 保持默认空列表）
+  ///
+  /// desktop 通常传入 `path_provider` 按 Bundle ID / VersionInfo 解析出的旧 Support。
+  final List<String> legacyDataDirs;
+
   const RuntimeConfig({
     this.gatewayPort = ApiConfig.defaultPort,
     this.gatewayExposeLan = true,
@@ -27,5 +32,6 @@ class RuntimeConfig {
     this.runMigrations = true,
     this.cleanupOrphanedProcesses = true,
     this.autoRunModels = false,
+    this.legacyDataDirs = const [],
   });
 }

@@ -31,6 +31,8 @@ export 'src/storage/model_records.dart';
 export 'src/migration/migration.dart';
 export 'src/migration/migration_runner.dart';
 export 'src/migration/migrations.dart';
+export 'src/migration/migrations/migration_0_5_3.dart';
+export 'src/migration/support_layout.dart';
 
 // 服务编排
 export 'src/supervisor/service_supervisor.dart';

@@ -6,50 +6,94 @@ import 'package:path/path.dart' as path;
 
 import '../logging/app_logger.dart';
 import 'migration.dart';
+import 'migrations/migration_0_5_3.dart';
+import 'support_layout.dart';
 
 /// 迁移执行引擎
 ///
 /// 负责按版本顺序执行数据迁移，并持久化迁移进度。
-/// 迁移记录保存在 ApplicationSupportDirectory 下的 `migration_state.json` 中。
+/// 迁移记录保存在数据根下的 `migration_state.json` 中。
 class MigrationRunner {
   static final Logger _logger = AppLogger.migration;
-  static const String _stateFileName = 'migration_state.json';
+  static const String _stateFileName = SupportLayout.migrationStateFileName;
 
   final String _appSupportPath;
+  final List<String> _legacyDataDirs;
   final List<Migration> _migrations;
 
   MigrationRunner({
     required String appSupportPath,
     required List<Migration> migrations,
+    List<String> legacyDataDirs = const [],
   })  : _appSupportPath = appSupportPath,
+        _legacyDataDirs = List.of(legacyDataDirs),
         _migrations = List.of(migrations)..sort();
 
   /// 执行所有待运行的迁移
   ///
+  /// [ensureHive] 在首个 [Migration.requiresHive] 迁移前（或全部完成后）调用，
+  /// 以保证换根导入发生在 Hive 打开之前。
+  ///
   /// 返回实际执行的迁移数量。
-  Future<int> run() async {
+  Future<int> run({required Future<void> Function() ensureHive}) async {
+    await Directory(_appSupportPath).create(recursive: true);
+
+    // 换根导入必须在 Hive.init / 版本迁移之前，以便继承 legacy 的 migration_state
+    await Migration053.importLegacyIfNeeded(
+      dataDir: _appSupportPath,
+      legacyDataDirs: _legacyDataDirs,
+    );
+
     final currentVersion = await _readCurrentVersion();
     _logger.info('当前数据版本: ${currentVersion ?? "首次运行"}');
 
     final pending = _pendingMigrations(currentVersion);
     if (pending.isEmpty) {
       _logger.info('无需迁移');
+      await ensureHive();
       return 0;
     }
 
     _logger.info('待执行迁移: ${pending.length} 项');
 
+    var hiveReady = false;
+    final executed = <Migration>[];
     var executedCount = 0;
+
     for (final migration in pending) {
+      if (migration.requiresHive && !hiveReady) {
+        await ensureHive();
+        hiveReady = true;
+      }
+
       _logger.info('执行迁移 → ${migration.version}: ${migration.description}');
       try {
         await migration.migrate(_appSupportPath);
         await _writeCurrentVersion(migration.version);
+        executed.add(migration);
         executedCount++;
         _logger.info('迁移 ${migration.version} 完成');
       } catch (e, st) {
         _logger.severe('迁移 ${migration.version} 失败', e, st);
         // 迁移失败后中断，避免跳过依赖的后续迁移
+        break;
+      }
+    }
+
+    if (!hiveReady) {
+      await ensureHive();
+      hiveReady = true;
+    }
+
+    for (final migration in executed) {
+      try {
+        await migration.migrateAfterHive(_appSupportPath);
+      } catch (e, st) {
+        _logger.severe(
+          '迁移 ${migration.version} migrateAfterHive 失败',
+          e,
+          st,
+        );
         break;
       }
     }
