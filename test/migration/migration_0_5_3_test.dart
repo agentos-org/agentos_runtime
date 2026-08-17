@@ -67,6 +67,15 @@ void main() {
       }
     });
 
+    test('SandboxAppProcessKiller no-ops on empty dirs', () async {
+      final missing = path.join(tempRoot.path, 'no-such-root');
+      final count = await SandboxAppProcessKiller.closeAppsUnderDataRoots([
+        missing,
+        dataDir,
+      ]);
+      expect(count, 0);
+    });
+
     test('importLegacyIfNeeded moves tree and renames app dirs', () async {
       final bundled = Directory(path.join(legacyDir, 'bundled_apps', 'chat'));
       await bundled.create(recursive: true);
@@ -169,13 +178,63 @@ void main() {
       await File(path.join(legacyDir, 'models', 'big.gguf'))
           .writeAsString('model-bytes');
 
-      // 旧逻辑逐项复制中断：目标已有部分内容，legacy 仍在
+      // 逐项 MOVE 中断：hive_storage 已迁到新根，legacy 侧该目录已空/缺失部分
       await Directory(path.join(dataDir, 'hive_storage')).create(recursive: true);
-      await File(path.join(dataDir, 'hive_storage', 'partial.txt'))
-          .writeAsString('partial');
+      await File(path.join(dataDir, 'hive_storage', 'only-in-new.txt'))
+          .writeAsString('must-not-lose');
       await Directory(path.join(dataDir, '.hive')).create(recursive: true);
       await File(path.join(dataDir, '.hive', 'kernel_memory.sqlite'))
           .writeAsString('empty');
+      final marker = File(
+        path.join(
+          path.dirname(dataDir),
+          '.${path.basename(dataDir)}.importing_053',
+        ),
+      );
+      await marker.writeAsString('{"interrupted":true}');
+
+      await Migration053.importLegacyIfNeeded(
+        dataDir: dataDir,
+        legacyDataDirs: [legacyDir],
+      );
+
+      // 救回 + 重导后：legacy 独有与 dataDir 独有都应在新根
+      expect(
+        await File(path.join(dataDir, 'hive_storage', 'full.txt')).exists(),
+        isTrue,
+      );
+      expect(
+        await File(path.join(dataDir, 'hive_storage', 'only-in-new.txt'))
+            .exists(),
+        isTrue,
+      );
+      expect(
+        await File(path.join(dataDir, 'models', 'big.gguf')).exists(),
+        isTrue,
+      );
+      expect(await marker.exists(), isFalse);
+      expect(await Directory(legacyDir).exists(), isFalse);
+    });
+
+    test('import rescues moved-only hive_storage before wiping dataDir',
+        () async {
+      // 模拟：hive_storage 已从 legacy MOVE 走，legacy 不再有该目录
+      await File(path.join(legacyDir, 'migration_state.json')).writeAsString(
+        jsonEncode({'version': '0.4.0'}),
+      );
+      await Directory(path.join(legacyDir, 'models')).create(recursive: true);
+      await File(path.join(legacyDir, 'models', 'a.gguf')).writeAsString('m');
+
+      await Directory(path.join(dataDir, 'hive_storage')).create(recursive: true);
+      await File(path.join(dataDir, 'hive_storage', 'box.hive'))
+          .writeAsString('critical-hive');
+      final marker = File(
+        path.join(
+          path.dirname(dataDir),
+          '.${path.basename(dataDir)}.importing_053',
+        ),
+      );
+      await marker.writeAsString('{"interrupted":true}');
 
       await Migration053.importLegacyIfNeeded(
         dataDir: dataDir,
@@ -183,18 +242,54 @@ void main() {
       );
 
       expect(
-        await File(path.join(dataDir, 'hive_storage', 'full.txt')).exists(),
+        await File(path.join(dataDir, 'hive_storage', 'box.hive')).exists(),
         isTrue,
       );
-      expect(
-        await File(path.join(dataDir, 'models', 'big.gguf')).exists(),
-        isTrue,
-      );
-      expect(
-        await File(path.join(dataDir, 'hive_storage', 'partial.txt')).exists(),
-        isFalse,
-      );
+      expect(await File(path.join(dataDir, 'models', 'a.gguf')).exists(), isTrue);
       expect(await Directory(legacyDir).exists(), isFalse);
+    });
+
+    test('pruneLegacyKeepingUncopied keeps only failed files', () async {
+      await Directory(path.join(legacyDir, 'models', 'ok')).create(recursive: true);
+      await Directory(path.join(legacyDir, 'models', 'bad')).create(recursive: true);
+      await Directory(path.join(legacyDir, 'hive_storage')).create(recursive: true);
+      await File(path.join(legacyDir, 'models', 'ok', 'a.gguf'))
+          .writeAsString('copied');
+      await File(path.join(legacyDir, 'models', 'bad', 'b.gguf'))
+          .writeAsString('skipped');
+      await File(path.join(legacyDir, 'hive_storage', 'box.hive'))
+          .writeAsString('hive');
+      await File(path.join(legacyDir, 'root.txt')).writeAsString('root-ok');
+
+      // dest 已有成功拷贝项；bad/b.gguf 缺失；root.txt 大小不一致视为未成功
+      await Directory(path.join(dataDir, 'models', 'ok')).create(recursive: true);
+      await Directory(path.join(dataDir, 'hive_storage')).create(recursive: true);
+      await File(path.join(dataDir, 'models', 'ok', 'a.gguf'))
+          .writeAsString('copied');
+      await File(path.join(dataDir, 'hive_storage', 'box.hive'))
+          .writeAsString('hive');
+      await File(path.join(dataDir, 'root.txt')).writeAsString('x');
+
+      await Migration053.pruneLegacyKeepingUncopied(
+        legacy: legacyDir,
+        dest: dataDir,
+      );
+
+      expect(await File(path.join(legacyDir, 'models', 'ok', 'a.gguf')).exists(),
+          isFalse);
+      expect(await Directory(path.join(legacyDir, 'models', 'ok')).exists(),
+          isFalse);
+      expect(
+        await File(path.join(legacyDir, 'models', 'bad', 'b.gguf')).readAsString(),
+        'skipped',
+      );
+      expect(await File(path.join(legacyDir, 'hive_storage', 'box.hive')).exists(),
+          isFalse);
+      expect(await Directory(path.join(legacyDir, 'hive_storage')).exists(),
+          isFalse);
+      expect(await File(path.join(legacyDir, 'root.txt')).readAsString(),
+          'root-ok');
+      expect(await Directory(legacyDir).exists(), isTrue);
     });
 
     test('migrate renames in-place and rewrites apps.json paths', () async {
