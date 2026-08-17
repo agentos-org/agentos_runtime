@@ -36,13 +36,14 @@ class MigrationRunner {
   ///
   /// 返回实际执行的迁移数量。
   Future<int> run({required Future<void> Function() ensureHive}) async {
-    await Directory(_appSupportPath).create(recursive: true);
-
-    // 换根导入必须在 Hive.init / 版本迁移之前，以便继承 legacy 的 migration_state
+    // 换根导入必须在 Hive.init / 版本迁移 / 创建空 dataDir 之前：
+    // 预先创建空目录会阻断 Windows 同卷整树 rename（大数据量会退化成超慢复制）。
     await Migration053.importLegacyIfNeeded(
       dataDir: _appSupportPath,
       legacyDataDirs: _legacyDataDirs,
     );
+
+    await Directory(_appSupportPath).create(recursive: true);
 
     final currentVersion = await _readCurrentVersion();
     _logger.info('当前数据版本: ${currentVersion ?? "首次运行"}');

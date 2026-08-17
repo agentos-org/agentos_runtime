@@ -102,9 +102,14 @@ void main() {
         legacyDataDirs: [legacyDir],
       );
 
-      expect(await Directory(path.join(dataDir, 'app', 'chat')).exists(), isTrue);
+      // 整树 rename 后仍是旧目录名；0.5.3 migrate() 会再改名为 app/iapp
       expect(
-        await Directory(path.join(dataDir, 'iapp', 'store-app')).exists(),
+        await Directory(path.join(dataDir, 'bundled_apps', 'chat')).exists(),
+        isTrue,
+      );
+      expect(
+        await Directory(path.join(dataDir, 'installed_apps', 'store-app'))
+            .exists(),
         isTrue,
       );
       expect(
@@ -114,6 +119,80 @@ void main() {
       expect(
         await File(path.join(dataDir, 'hive_storage', 'marker.txt')).exists(),
         isTrue,
+      );
+      expect(await Directory(legacyDir).exists(), isFalse);
+    });
+
+    test('import recovers from incomplete marker and failed boot residue',
+        () async {
+      await Directory(path.join(legacyDir, 'hive_storage')).create(recursive: true);
+      await File(path.join(legacyDir, 'hive_storage', 'real.txt'))
+          .writeAsString('legacy');
+      await File(path.join(legacyDir, 'migration_state.json')).writeAsString(
+        jsonEncode({'version': '0.4.0'}),
+      );
+
+      // 模拟：上次导入中断后 Kernel 已在空目标写下 .hive
+      await Directory(path.join(dataDir, '.hive')).create(recursive: true);
+      await File(path.join(dataDir, '.hive', 'kernel_memory.sqlite'))
+          .writeAsString('empty');
+      final marker = File(
+        path.join(
+          path.dirname(dataDir),
+          '.${path.basename(dataDir)}.importing_053',
+        ),
+      );
+      await marker.writeAsString('{"interrupted":true}');
+
+      await Migration053.importLegacyIfNeeded(
+        dataDir: dataDir,
+        legacyDataDirs: [legacyDir],
+      );
+
+      expect(
+        await File(path.join(dataDir, 'hive_storage', 'real.txt')).exists(),
+        isTrue,
+      );
+      expect(await marker.exists(), isFalse);
+      expect(await Directory(legacyDir).exists(), isFalse);
+    });
+
+    test('import recovers when both dataDir and legacy have partial data',
+        () async {
+      await Directory(path.join(legacyDir, 'hive_storage')).create(recursive: true);
+      await File(path.join(legacyDir, 'hive_storage', 'full.txt'))
+          .writeAsString('full-legacy');
+      await File(path.join(legacyDir, 'migration_state.json')).writeAsString(
+        jsonEncode({'version': '0.4.0'}),
+      );
+      await Directory(path.join(legacyDir, 'models')).create(recursive: true);
+      await File(path.join(legacyDir, 'models', 'big.gguf'))
+          .writeAsString('model-bytes');
+
+      // 旧逻辑逐项复制中断：目标已有部分内容，legacy 仍在
+      await Directory(path.join(dataDir, 'hive_storage')).create(recursive: true);
+      await File(path.join(dataDir, 'hive_storage', 'partial.txt'))
+          .writeAsString('partial');
+      await Directory(path.join(dataDir, '.hive')).create(recursive: true);
+      await File(path.join(dataDir, '.hive', 'kernel_memory.sqlite'))
+          .writeAsString('empty');
+
+      await Migration053.importLegacyIfNeeded(
+        dataDir: dataDir,
+        legacyDataDirs: [legacyDir],
+      );
+
+      expect(
+        await File(path.join(dataDir, 'hive_storage', 'full.txt')).exists(),
+        isTrue,
+      );
+      expect(
+        await File(path.join(dataDir, 'models', 'big.gguf')).exists(),
+        isTrue,
+      );
+      expect(
+        await File(path.join(dataDir, 'hive_storage', 'partial.txt')).exists(),
+        isFalse,
       );
       expect(await Directory(legacyDir).exists(), isFalse);
     });

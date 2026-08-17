@@ -46,13 +46,41 @@ class Migration053 extends Migration {
     await _rewriteHiveAbsolutePaths(appSupportPath);
   }
 
+  /// 未完成导入标记（放在 dataDir 同级，避免依赖半成品 dataDir）
+  static String _importMarkerPath(String dataDir) {
+    final parent = path.dirname(dataDir);
+    final base = path.basename(dataDir);
+    return path.join(parent, '.$base.importing_053');
+  }
+
+  /// 复制回退时的临时目录（同级，完成后 rename 到 dataDir）
+  static String _importStagingPath(String dataDir) => '$dataDir.__importing_053';
+
   /// 将 legacy Support 整树导入到规范 [dataDir]（含目录改名）
   ///
   /// 幂等：无 legacy、或目标已有有效数据时跳过。
+  ///
+  /// Windows 大数据量关键：优先同卷整树 rename（瞬时完成）；失败时复制到
+  /// staging 再原子晋升。导入完成前不打开 Hive / Kernel，失败可安全重试。
   static Future<void> importLegacyIfNeeded({
     required String dataDir,
     required List<String> legacyDataDirs,
   }) async {
+    final marker = File(_importMarkerPath(dataDir));
+    final stagingPath = _importStagingPath(dataDir);
+
+    // 上次导入中断：清理半成品，允许重试（避免空 .hive 阻断后续迁入）
+    if (await marker.exists()) {
+      _logger.warning(
+        'Migration053: 检测到未完成导入标记，清理半成品后重试: $dataDir',
+      );
+      await _deleteIfExists(Directory(dataDir));
+      await _deleteIfExists(Directory(stagingPath));
+      try {
+        await marker.delete();
+      } catch (_) {}
+    }
+
     final legacy = await _findLegacySource(dataDir, legacyDataDirs);
     if (legacy == null) {
       _logger.info('Migration053: 无需从 legacy 导入');
@@ -60,17 +88,84 @@ class Migration053 extends Migration {
     }
 
     if (await SupportLayout.hasMeaningfulData(dataDir)) {
-      throw StateError(
-        'Migration053: 目标数据根已有数据且 legacy 仍存在，拒绝覆盖。'
-        ' dataDir=$dataDir legacy=$legacy',
+      // 成功导入一定会删除 legacy。两者同时有数据 ⇒ 上次导入未完成
+      // （Windows 大数据量逐项复制中断后的典型残留），应清理目标后重试，
+      // 否则会永久卡在半成品沙盒 + Hive 未初始化。
+      _logger.warning(
+        'Migration053: 目标与 legacy 同时存在，视为未完成导入，'
+        '清理目标后重试: dataDir=$dataDir legacy=$legacy',
       );
+      await _deleteIfExists(Directory(dataDir));
+      await _deleteIfExists(Directory(stagingPath));
+    }
+
+    // 空 dataDir 会阻断整树 rename，先去掉
+    if (await Directory(dataDir).exists()) {
+      if (!await _isDirectoryEmpty(dataDir)) {
+        throw StateError(
+          'Migration053: 目标目录非空但未识别为有效数据，拒绝覆盖: $dataDir',
+        );
+      }
+      await Directory(dataDir).delete(recursive: true);
     }
 
     _logger.info('Migration053: 开始从 legacy 导入 $legacy → $dataDir');
+    await Directory(path.dirname(dataDir)).create(recursive: true);
+    await marker.writeAsString(
+      jsonEncode({
+        'legacy': legacy,
+        'dataDir': dataDir,
+        'startedAt': DateTime.now().toIso8601String(),
+      }),
+      flush: true,
+    );
+
+    try {
+      await _importLegacyTree(legacy: legacy, dataDir: dataDir);
+      if (await marker.exists()) {
+        await marker.delete();
+      }
+      _logger.info('Migration053: legacy 导入完成');
+    } catch (e, st) {
+      _logger.severe('Migration053: legacy 导入失败，保留标记以便下次重试', e, st);
+      rethrow;
+    }
+  }
+
+  /// 导入策略：整树 rename → staging 复制晋升 → 逐项迁入
+  static Future<void> _importLegacyTree({
+    required String legacy,
+    required String dataDir,
+  }) async {
+    final stagingPath = _importStagingPath(dataDir);
+
+    // 1) 同卷整树 rename：模型再多也是瞬时的（Windows 尤为关键）
+    try {
+      await Directory(legacy).rename(dataDir);
+      _logger.info('Migration053: 整树 rename 成功 $legacy → $dataDir');
+      return;
+    } catch (e) {
+      _logger.warning('Migration053: 整树 rename 失败，尝试 staging 复制: $e');
+    }
+
+    // 2) 复制到 staging，完成后再 rename 晋升，避免半成品 dataDir 被当成有效数据
+    await _deleteIfExists(Directory(stagingPath));
+    try {
+      await _copyDirectoryRecursive(Directory(legacy), Directory(stagingPath));
+      await Directory(stagingPath).rename(dataDir);
+      _logger.info('Migration053: staging 晋升成功 → $dataDir');
+      await _deleteLegacyRoot(legacy);
+      return;
+    } catch (e) {
+      _logger.warning('Migration053: staging 路径失败，回退逐项迁入: $e');
+      await _deleteIfExists(Directory(stagingPath));
+      await _deleteIfExists(Directory(dataDir));
+    }
+
+    // 3) 最后手段：逐项迁入（边迁边改名 app/iapp）
     await Directory(dataDir).create(recursive: true);
     await _moveTreeWithAppDirRename(legacy, dataDir);
     await _deleteLegacyRoot(legacy);
-    _logger.info('Migration053: legacy 导入完成');
   }
 
   static Future<String?> _findLegacySource(
@@ -85,6 +180,25 @@ class Migration053 extends Migration {
       return legacyNorm;
     }
     return null;
+  }
+
+  static Future<bool> _isDirectoryEmpty(String dirPath) async {
+    final dir = Directory(dirPath);
+    if (!await dir.exists()) return true;
+    await for (final _ in dir.list(followLinks: false)) {
+      return false;
+    }
+    return true;
+  }
+
+  static Future<void> _deleteIfExists(FileSystemEntity entity) async {
+    try {
+      if (await entity.exists()) {
+        await entity.delete(recursive: true);
+      }
+    } catch (e) {
+      _logger.warning('清理失败 ${entity.path}: $e');
+    }
   }
 
   static Future<void> _moveTreeWithAppDirRename(

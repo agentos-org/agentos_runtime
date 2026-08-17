@@ -106,6 +106,11 @@ class ProcessRegistry {
     if (_initialized) return;
 
     try {
+      if (!HiveStorage.isInitialized) {
+        _logger.warning('Hive 尚未初始化，跳过进程注册表加载');
+        _initialized = true;
+        return;
+      }
       final box = HiveStorage.processRegistryBox;
       for (final key in box.keys) {
         final raw = box.get(key);
