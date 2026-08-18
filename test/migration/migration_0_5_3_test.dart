@@ -44,6 +44,33 @@ void main() {
         external,
       );
     });
+
+    test('canonicalCacheDirFromLegacy uses sibling com.litevar.agentos', () {
+      final legacy = path.join(
+        '/tmp',
+        'Caches',
+        SupportLayout.legacyMacosBundleFolder,
+      );
+      if (Platform.isWindows) {
+        final local = Platform.environment['LOCALAPPDATA'];
+        if (local == null || local.isEmpty) return;
+        expect(
+          SupportLayout.canonicalCacheDirFromLegacy(
+            path.join(
+              local,
+              SupportLayout.legacyWindowsCompanyFolder,
+              SupportLayout.legacyWindowsProductFolder,
+            ),
+          ),
+          path.join(local, SupportLayout.rootFolderName),
+        );
+        return;
+      }
+      expect(
+        SupportLayout.canonicalCacheDirFromLegacy(legacy),
+        path.join('/tmp', 'Caches', SupportLayout.rootFolderName),
+      );
+    });
   });
 
   group('Migration053', () {
@@ -65,15 +92,6 @@ void main() {
       if (await tempRoot.exists()) {
         await tempRoot.delete(recursive: true);
       }
-    });
-
-    test('SandboxAppProcessKiller no-ops on empty dirs', () async {
-      final missing = path.join(tempRoot.path, 'no-such-root');
-      final count = await SandboxAppProcessKiller.closeAppsUnderDataRoots([
-        missing,
-        dataDir,
-      ]);
-      expect(count, 0);
     });
 
     test('importLegacyIfNeeded moves tree and renames app dirs', () async {
@@ -249,6 +267,40 @@ void main() {
       expect(await Directory(legacyDir).exists(), isFalse);
     });
 
+    test('import rescues unique staging dirs before wiping them', () async {
+      await File(path.join(legacyDir, 'migration_state.json')).writeAsString(
+        jsonEncode({'version': '0.4.0'}),
+      );
+      await Directory(path.join(legacyDir, 'models')).create(recursive: true);
+      await File(path.join(legacyDir, 'models', 'a.gguf')).writeAsString('m');
+
+      final stagingDir = '$dataDir.__importing_053';
+      await Directory(path.join(stagingDir, 'hive_storage'))
+          .create(recursive: true);
+      await File(path.join(stagingDir, 'hive_storage', 'box.hive'))
+          .writeAsString('critical-hive');
+      final marker = File(
+        path.join(
+          path.dirname(dataDir),
+          '.${path.basename(dataDir)}.importing_053',
+        ),
+      );
+      await marker.writeAsString('{"interrupted":true}');
+
+      await Migration053.importLegacyIfNeeded(
+        dataDir: dataDir,
+        legacyDataDirs: [legacyDir],
+      );
+
+      expect(
+        await File(path.join(dataDir, 'hive_storage', 'box.hive')).exists(),
+        isTrue,
+      );
+      expect(await File(path.join(dataDir, 'models', 'a.gguf')).exists(), isTrue);
+      expect(await Directory(legacyDir).exists(), isFalse);
+      expect(await Directory(stagingDir).exists(), isFalse);
+    });
+
     test('pruneLegacyKeepingUncopied keeps only failed files', () async {
       await Directory(path.join(legacyDir, 'models', 'ok')).create(recursive: true);
       await Directory(path.join(legacyDir, 'models', 'bad')).create(recursive: true);
@@ -290,6 +342,151 @@ void main() {
       expect(await File(path.join(legacyDir, 'root.txt')).readAsString(),
           'root-ok');
       expect(await Directory(legacyDir).exists(), isTrue);
+    });
+
+    test('prune keeps whole sandbox app when any file failed', () async {
+      await Directory(path.join(legacyDir, 'bundled_apps', 'chat', 'bin'))
+          .create(recursive: true);
+      await Directory(path.join(legacyDir, 'bundled_apps', 'ok-app'))
+          .create(recursive: true);
+      await Directory(path.join(legacyDir, 'installed_apps', 'store-app'))
+          .create(recursive: true);
+      await File(path.join(legacyDir, 'bundled_apps', 'chat', 'ok.txt'))
+          .writeAsString('copied');
+      await File(path.join(legacyDir, 'bundled_apps', 'chat', 'bin', 'bad.bin'))
+          .writeAsString('skipped');
+      await File(path.join(legacyDir, 'bundled_apps', 'ok-app', 'a.txt'))
+          .writeAsString('ok');
+      await File(path.join(legacyDir, 'installed_apps', 'store-app', 'a.txt'))
+          .writeAsString('copied');
+      await File(path.join(legacyDir, 'installed_apps', 'store-app', 'b.txt'))
+          .writeAsString('skipped');
+      await File(path.join(legacyDir, 'installed_apps', 'apps.json'))
+          .writeAsString(jsonEncode({
+        'apps': [
+          {'id': 'store-app', 'folder': 'store-app'},
+          {'id': 'kept', 'folder': 'kept'},
+        ],
+      }));
+      await Directory(path.join(legacyDir, 'models')).create(recursive: true);
+      await File(path.join(legacyDir, 'models', 'ok.gguf')).writeAsString('m');
+
+      await Directory(path.join(dataDir, 'app', 'chat', 'bin'))
+          .create(recursive: true);
+      await Directory(path.join(dataDir, 'app', 'ok-app')).create(recursive: true);
+      await Directory(path.join(dataDir, 'iapp', 'store-app'))
+          .create(recursive: true);
+      await Directory(path.join(dataDir, 'models')).create(recursive: true);
+      await File(path.join(dataDir, 'app', 'chat', 'ok.txt'))
+          .writeAsString('copied');
+      await File(path.join(dataDir, 'app', 'ok-app', 'a.txt')).writeAsString('ok');
+      await File(path.join(dataDir, 'iapp', 'store-app', 'a.txt'))
+          .writeAsString('copied');
+      await File(path.join(dataDir, 'iapp', 'apps.json'))
+          .writeAsString(jsonEncode({
+        'apps': [
+          {'id': 'store-app', 'folder': 'store-app'},
+          {'id': 'kept', 'folder': 'kept'},
+        ],
+      }));
+      await File(path.join(dataDir, 'models', 'ok.gguf')).writeAsString('m');
+
+      await Migration053.pruneLegacyKeepingUncopied(
+        legacy: legacyDir,
+        dest: dataDir,
+      );
+
+      expect(
+        await File(path.join(legacyDir, 'bundled_apps', 'chat', 'ok.txt'))
+            .readAsString(),
+        'copied',
+      );
+      expect(
+        await File(path.join(legacyDir, 'bundled_apps', 'chat', 'bin', 'bad.bin'))
+            .readAsString(),
+        'skipped',
+      );
+      expect(
+        await Directory(path.join(legacyDir, 'bundled_apps', 'ok-app')).exists(),
+        isFalse,
+      );
+      expect(
+        await File(path.join(legacyDir, 'installed_apps', 'store-app', 'a.txt'))
+            .readAsString(),
+        'copied',
+      );
+      expect(
+        await File(path.join(legacyDir, 'installed_apps', 'store-app', 'b.txt'))
+            .readAsString(),
+        'skipped',
+      );
+      expect(
+        await File(path.join(legacyDir, 'installed_apps', 'apps.json')).exists(),
+        isFalse,
+      );
+      expect(await File(path.join(legacyDir, 'models', 'ok.gguf')).exists(),
+          isFalse);
+      expect(await Directory(path.join(dataDir, 'app', 'chat')).exists(), isFalse);
+      expect(await Directory(path.join(dataDir, 'app', 'ok-app')).exists(), isTrue);
+      expect(
+        await Directory(path.join(dataDir, 'iapp', 'store-app')).exists(),
+        isFalse,
+      );
+      final destApps = jsonDecode(
+        await File(path.join(dataDir, 'iapp', 'apps.json')).readAsString(),
+      ) as Map<String, dynamic>;
+      final destIds = (destApps['apps'] as List)
+          .map((e) => (e as Map)['id'] as String)
+          .toList();
+      expect(destIds, ['kept']);
+    });
+
+    test('prune keeps apps.json when leftover remains after full app copy',
+        () async {
+      await Directory(path.join(legacyDir, 'installed_apps', 'ok-app'))
+          .create(recursive: true);
+      await File(path.join(legacyDir, 'installed_apps', 'ok-app', 'a.txt'))
+          .writeAsString('ok');
+      await File(path.join(legacyDir, 'installed_apps', 'apps.json'))
+          .writeAsString(jsonEncode({
+        'apps': [
+          {'id': 'ok-app', 'folder': 'ok-app'},
+        ],
+      }));
+      await Directory(path.join(dataDir, 'iapp', 'ok-app'))
+          .create(recursive: true);
+      await File(path.join(dataDir, 'iapp', 'ok-app', 'a.txt'))
+          .writeAsString('ok');
+      await File(path.join(dataDir, 'iapp', 'apps.json')).writeAsString(
+        jsonEncode({
+          'apps': [
+            {'id': 'ok-app', 'folder': 'ok-app'},
+          ],
+        }),
+      );
+
+      final leftoverParent = path.join(legacyDir, 'installed_apps');
+      try {
+        if (!Platform.isWindows) {
+          await Process.run('chmod', ['a-w', leftoverParent]);
+        }
+        await Migration053.pruneLegacyKeepingUncopied(
+          legacy: legacyDir,
+          dest: dataDir,
+        );
+      } finally {
+        if (!Platform.isWindows) {
+          await Process.run('chmod', ['u+w', leftoverParent]);
+        }
+      }
+
+      final destApps = jsonDecode(
+        await File(path.join(dataDir, 'iapp', 'apps.json')).readAsString(),
+      ) as Map<String, dynamic>;
+      final destIds = (destApps['apps'] as List)
+          .map((e) => (e as Map)['id'] as String)
+          .toList();
+      expect(destIds, ['ok-app']);
     });
 
     test('migrate renames in-place and rewrites apps.json paths', () async {
@@ -363,6 +560,111 @@ void main() {
       expect(state['version'], '0.5.3');
       expect(await Directory(path.join(dataDir, 'app')).exists(), isTrue);
       expect(await Directory(path.join(dataDir, 'iapp')).exists(), isTrue);
+    });
+
+    test('importLegacyCacheIfNeeded moves entire cache tree', () async {
+      final legacyCache = path.join(tempRoot.path, 'old-cache');
+      final cacheDir = path.join(tempRoot.path, 'new-cache');
+      final oldLog = File(
+        path.join(legacyCache, 'logs', 'agentos', 'agentos_2026-01-01.log'),
+      );
+      await oldLog.create(recursive: true);
+      await oldLog.writeAsString('old-log');
+      await File(path.join(legacyCache, 'keep.txt')).writeAsString('sparkle');
+      final sparkleState = File(
+        path.join(legacyCache, 'org.sparkle-project.Sparkle', 'state'),
+      );
+      await sparkleState.create(recursive: true);
+      await sparkleState.writeAsString('sparkle-state');
+
+      await Migration053.importLegacyCacheIfNeeded(
+        cacheDir: cacheDir,
+        legacyCacheDirs: [legacyCache],
+      );
+
+      expect(
+        await File(
+          path.join(cacheDir, 'logs', 'agentos', 'agentos_2026-01-01.log'),
+        ).readAsString(),
+        'old-log',
+      );
+      expect(await File(path.join(cacheDir, 'keep.txt')).readAsString(), 'sparkle');
+      expect(
+        await File(
+          path.join(cacheDir, 'org.sparkle-project.Sparkle', 'state'),
+        ).readAsString(),
+        'sparkle-state',
+      );
+      expect(await Directory(legacyCache).exists(), isFalse);
+    });
+
+    test('importLegacyCacheIfNeeded flattens nested Windows product folder',
+        () async {
+      final companyDir = path.join(
+        tempRoot.path,
+        SupportLayout.legacyWindowsCompanyFolder,
+      );
+      final legacyCache = path.join(
+        companyDir,
+        SupportLayout.legacyWindowsProductFolder,
+      );
+      final cacheDir = path.join(tempRoot.path, SupportLayout.rootFolderName);
+      final oldLog = File(
+        path.join(legacyCache, 'logs', 'agentos', 'agentos_2026-01-01.log'),
+      );
+      await oldLog.create(recursive: true);
+      await oldLog.writeAsString('win-log');
+      await File(path.join(legacyCache, 'extra.bin')).writeAsString('payload');
+
+      await Migration053.importLegacyCacheIfNeeded(
+        cacheDir: cacheDir,
+        legacyCacheDirs: [legacyCache],
+      );
+
+      expect(
+        await File(
+          path.join(cacheDir, 'logs', 'agentos', 'agentos_2026-01-01.log'),
+        ).readAsString(),
+        'win-log',
+      );
+      expect(
+        await File(path.join(cacheDir, 'extra.bin')).readAsString(),
+        'payload',
+      );
+      expect(await Directory(legacyCache).exists(), isFalse);
+      expect(await Directory(companyDir).exists(), isFalse);
+    });
+
+    test('importLegacyCacheIfNeeded does not overwrite existing dest files',
+        () async {
+      final legacyCache = path.join(tempRoot.path, 'old-cache');
+      final cacheDir = path.join(tempRoot.path, 'new-cache');
+      final oldSameDay = File(
+        path.join(legacyCache, 'logs', 'agentos', 'agentos_2026-01-01.log'),
+      );
+      await oldSameDay.create(recursive: true);
+      await oldSameDay.writeAsString('old');
+      final destSameDay = File(
+        path.join(cacheDir, 'logs', 'agentos', 'agentos_2026-01-01.log'),
+      );
+      await destSameDay.create(recursive: true);
+      await destSameDay.writeAsString('new');
+      await File(path.join(legacyCache, 'logs', 'agentos', 'older.log'))
+          .writeAsString('keep-me');
+      await File(path.join(legacyCache, 'keep.txt')).writeAsString('sparkle');
+
+      await Migration053.importLegacyCacheIfNeeded(
+        cacheDir: cacheDir,
+        legacyCacheDirs: [legacyCache],
+      );
+
+      expect(await destSameDay.readAsString(), 'new');
+      expect(
+        await File(path.join(cacheDir, 'logs', 'agentos', 'older.log'))
+            .readAsString(),
+        'keep-me',
+      );
+      expect(await File(path.join(cacheDir, 'keep.txt')).readAsString(), 'sparkle');
     });
   });
 }

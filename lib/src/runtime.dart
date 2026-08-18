@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:agentos_kernel/agentos_kernel.dart' show KernelService;
 import 'package:liteagent_sdk_dart/liteagent_sdk_dart.dart' show LiteAgentSDK;
@@ -56,9 +57,6 @@ class AgentOSRuntime {
   bool _started = false;
   bool _stopped = false;
 
-  /// 启动早期失败（如数据迁移失败）；此时 Gateway 可能尚未初始化
-  Object? lastBootError;
-
   /// runtime 事件流（启动进度 / 端口冲突 / 错误）
   Stream<RuntimeEvent> get events => _eventsController.stream;
 
@@ -111,23 +109,23 @@ class AgentOSRuntime {
   /// 返回 false 表示 Gateway 端口被占用启动失败（同时上抛 portConflict 事件）。
   Future<bool> start() async {
     if (_started) return true;
-    lastBootError = null;
 
     // 0. 数据迁移（在所有服务之前；内部完成 Hive 初始化）
-    //    迁移失败必须中止：否则会在半成品 dataDir 上初始化 Kernel SQLite，
-    //    留下空库并永久阻断后续换根导入（Windows 大数据量场景尤甚）。
+    //    无论迁移是否完全成功，都以新根启动服务。
     if (config.runMigrations) {
       _emit(RuntimeEventType.bootProgress, '执行数据迁移');
       try {
         await _runMigrations();
       } catch (e, st) {
-        lastBootError = e;
-        _logger.severe('数据迁移失败，中止启动以避免空库覆盖', e, st);
-        _eventsController.add(RuntimeEvent(
-          type: RuntimeEventType.fatalError,
-          message: '数据迁移失败: $e',
-        ));
-        return false;
+        _logger.warning(
+          '数据迁移未完全成功，仍以新根启动: ${host.dataDir}',
+          e,
+          st,
+        );
+        await Directory(host.dataDir).create(recursive: true);
+        if (!HiveStorage.isInitialized) {
+          await HiveStorage.init(host.dataDir);
+        }
       }
     } else {
       await HiveStorage.init(host.dataDir);
@@ -207,7 +205,7 @@ class AgentOSRuntime {
   /// 换根导入（0.5.3）在 Hive 打开之前完成；其后按需初始化 Hive，
   /// 再执行依赖 Hive 的版本迁移与路径重写。
   ///
-  /// 失败时向上抛出，由 [start] 中止后续 Gateway/Kernel 初始化。
+  /// 换根导入失败时仍以新根继续；0.5.3 会被标为已完成。
   Future<void> _runMigrations() async {
     final runner = MigrationRunner(
       appSupportPath: host.dataDir,

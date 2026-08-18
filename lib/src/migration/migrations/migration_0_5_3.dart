@@ -9,14 +9,14 @@ import '../../host/runtime_host.dart';
 import '../../storage/hive_storage.dart';
 import '../migration.dart';
 import '../support_layout.dart';
-import '../sandbox_app_process_killer.dart';
 
-/// 0.5.3：数据根换到 `com.litevar.agentos`，应用目录改名为 `app` / `iapp`
+/// 0.5.3：数据根 / cache 根换到 `com.litevar.agentos`，应用目录改名为 `app` / `iapp`
 ///
 /// 流程：
-/// 1. [importLegacyIfNeeded]（由 [MigrationRunner] 在版本循环前调用）整树导入
-/// 2. [migrate] 就地改名 + JSON 绝对路径重写 + 确保目录存在
-/// 3. [migrateAfterHive] 重写 Hive Box 内落在旧根下的绝对路径
+/// 1. [importLegacyIfNeeded] 整树导入；失败则先搬核心目录，沙盒应用最后
+/// 2. [importLegacyCacheIfNeeded] 整棵 cache 换根（Windows 取消 Product 层）
+/// 3. [migrate] 就地改名 + JSON 绝对路径重写 + 确保目录存在
+/// 4. [migrateAfterHive] 重写 Hive Box 内落在旧根下的绝对路径
 class Migration053 extends Migration {
   static final Logger _logger = AppLogger.migration;
 
@@ -25,15 +25,13 @@ class Migration053 extends Migration {
 
   @override
   String get description =>
-      '数据根迁移至 com.litevar.agentos；bundled_apps→app、installed_apps→iapp';
+      '数据根/cache 根迁移至 com.litevar.agentos；bundled_apps→app、installed_apps→iapp';
 
   @override
   bool get requiresHive => false;
 
   @override
   Future<void> migrate(String appSupportPath) async {
-    // 就地改名 app/iapp 前也需释放文件锁
-    await SandboxAppProcessKiller.closeProcessesUnderRoots([appSupportPath]);
     await _renameLegacyAppDirsInPlace(appSupportPath);
     await _rewriteJsonAbsolutePaths(appSupportPath);
     await Directory(SupportLayout.appDir(appSupportPath)).create(recursive: true);
@@ -65,8 +63,10 @@ class Migration053 extends Migration {
   ///
   /// **数据安全原则**：
   /// - 中途失败不得销毁「唯一副本」（禁止先 MOVE 再失败后删目标重试）
-  /// - 重试前若新旧根都有数据，先把目标侧独有内容救回 legacy，再清理半成品
-  /// - 非原子路径只用 copy→校验→再删源；整树 rename 同卷瞬时且原子，可直接用
+  /// - 拷贝/移动成功后源删除失败视为垃圾残留，不阻断导入
+  /// - 无论导入是否完全成功，都以新根继续启动，并由 runner 将 0.5.3 标为完成
+  /// - 新根已有 `hive_storage` 时以新路径为准：补齐旧根缺失项后启动，不再回滚
+  /// - 整树 rename 失败后先搬核心顶层目录并晋升；`bundled_apps` / `installed_apps` 放到最后
   static Future<void> importLegacyIfNeeded({
     required String dataDir,
     required List<String> legacyDataDirs,
@@ -75,26 +75,81 @@ class Migration053 extends Migration {
     final stagingPath = _importStagingPath(dataDir);
 
     final legacyPeek = await _findLegacySource(dataDir, legacyDataDirs);
+    final stagingExists = await Directory(stagingPath).exists();
 
-    // 未完成导入 / 双根并存：先救回目标侧独有数据，再清理半成品重试
+    // staging 已有核心数据、新根还没有：先晋升，避免回滚
+    if (stagingExists &&
+        await _hasCoreData(stagingPath) &&
+        !await _hasCoreData(dataDir)) {
+      _logger.warning('Migration053: staging 已有 hive_storage，晋升到新根');
+      if (await Directory(dataDir).exists() &&
+          !await _isDirectoryEmpty(dataDir)) {
+        await _mergeMissingFrom(source: stagingPath, dest: dataDir);
+        await _deleteIfExists(Directory(stagingPath));
+      } else {
+        await _deleteIfExists(Directory(dataDir));
+        if (!await _tryRenameDirectory(
+          stagingPath,
+          dataDir,
+          label: 'staging 核心晋升',
+        )) {
+          await _mergeMissingFrom(source: stagingPath, dest: dataDir);
+          await _deleteIfExists(Directory(stagingPath));
+        }
+      }
+    }
+
+    // 新根已有 hive_storage：以新路径为准，不再回滚；有旧根残留则补拷缺失项
+    if (await _hasCoreData(dataDir)) {
+      final hasLeftover = legacyPeek != null ||
+          await Directory(stagingPath).exists() ||
+          await marker.exists();
+      if (hasLeftover) {
+        await _commitToNewRoot(
+          dataDir: dataDir,
+          legacy: legacyPeek,
+          stagingPath: stagingPath,
+          marker: marker,
+        );
+      } else {
+        _logger.info('Migration053: 新根已有 hive_storage，无需从 legacy 导入');
+      }
+      return;
+    }
+
+    // 未完成导入 / 双根并存 / 残留 staging：先救回独有数据，再清理半成品重试
     final needsRescueCleanup = await marker.exists() ||
+        await Directory(stagingPath).exists() ||
         (legacyPeek != null && await SupportLayout.hasMeaningfulData(dataDir));
     if (needsRescueCleanup) {
       _logger.warning(
         'Migration053: 检测到未完成导入，先救回半成品再重试: dataDir=$dataDir',
       );
       if (legacyPeek != null) {
-        await SandboxAppProcessKiller.closeProcessesUnderRoots([
-          dataDir,
-          legacyPeek,
-        ]);
         await _rescuePartialImportToLegacy(
           dataDir: dataDir,
           legacy: legacyPeek,
         );
+        await _rescuePartialImportToLegacy(
+          dataDir: stagingPath,
+          legacy: legacyPeek,
+        );
+        await _deleteIfExists(Directory(dataDir));
+        await _deleteIfExists(Directory(stagingPath));
+      } else if (stagingExists) {
+        if (await SupportLayout.hasMeaningfulData(stagingPath)) {
+          if (!await SupportLayout.hasMeaningfulData(dataDir)) {
+            await _tryRenameDirectory(
+              stagingPath,
+              dataDir,
+              label: 'staging 恢复晋升',
+            );
+          } else {
+            await _copyTree(stagingPath, dataDir);
+          }
+        }
+        await _deleteIfExists(Directory(stagingPath));
       }
-      await _deleteIfExists(Directory(dataDir));
-      await _deleteIfExists(Directory(stagingPath));
       try {
         if (await marker.exists()) await marker.delete();
       } catch (_) {}
@@ -106,18 +161,12 @@ class Migration053 extends Migration {
       return;
     }
 
-    await SandboxAppProcessKiller.closeProcessesUnderRoots([
-      dataDir,
-      legacy,
-      ...legacyDataDirs,
-    ]);
-
     if (await Directory(dataDir).exists()) {
       if (!await _isDirectoryEmpty(dataDir)) {
         await _rescuePartialImportToLegacy(dataDir: dataDir, legacy: legacy);
         await _deleteIfExists(Directory(dataDir));
       } else {
-        await Directory(dataDir).delete(recursive: true);
+        await _deleteIfExists(Directory(dataDir));
       }
     }
 
@@ -134,13 +183,177 @@ class Migration053 extends Migration {
 
     try {
       await _importLegacyTree(legacy: legacy, dataDir: dataDir);
-      if (await marker.exists()) {
-        await marker.delete();
-      }
+      try {
+        if (await marker.exists()) await marker.delete();
+      } catch (_) {}
       _logger.info('Migration053: legacy 导入完成');
     } catch (e, st) {
-      _logger.severe('Migration053: legacy 导入失败，保留标记以便下次重试', e, st);
-      rethrow;
+      _logger.warning(
+        'Migration053: 导入未完全成功，仍以新根继续启动: $dataDir',
+        e,
+        st,
+      );
+      await Directory(dataDir).create(recursive: true);
+      await _commitToNewRoot(
+        dataDir: dataDir,
+        legacy: legacy,
+        stagingPath: stagingPath,
+        marker: marker,
+      );
+    }
+  }
+
+  /// 将旧 cache 整树导入到规范 cache 根（与数据根同名）
+  ///
+  /// - macOS/Linux: `{Caches}/com.litevar.agentos.desktop.agentosDesktop`
+  ///   → `{Caches}/com.litevar.agentos`
+  /// - Windows: `%LOCALAPPDATA%\com.litevar.agentos.desktop\AgentOS Desktop`
+  ///   → `%LOCALAPPDATA%\com.litevar.agentos`（取消 Product 层，内容上提一层）
+  ///
+  /// 幂等、失败不抛。应在打开日志文件句柄之前调用，以便同盘 rename 把当天日志接着写。
+  static Future<void> importLegacyCacheIfNeeded({
+    required String cacheDir,
+    List<String> legacyCacheDirs = const [],
+  }) async {
+    try {
+      final destNorm = path.normalize(cacheDir);
+      final seen = <String>{};
+      final candidates = legacyCacheDirs.isNotEmpty
+          ? legacyCacheDirs
+          : SupportLayout.knownLegacyCacheDirs();
+
+      for (final candidate in candidates) {
+        final legacyRoot = path.normalize(candidate);
+        if (!seen.add(legacyRoot)) continue;
+        if (path.equals(legacyRoot, destNorm)) continue;
+        if (!await Directory(legacyRoot).exists()) continue;
+
+        if (await _isDirectoryEmpty(legacyRoot)) {
+          await _deleteIfExists(Directory(legacyRoot));
+          await _deleteEmptyCacheAncestors(
+            legacyRoot,
+            stopAt: path.dirname(destNorm),
+          );
+          continue;
+        }
+
+        _logger.info('Migration053: 导入 cache $legacyRoot → $destNorm');
+        await Directory(path.dirname(destNorm)).create(recursive: true);
+
+        if (!await Directory(destNorm).exists() ||
+            await _isDirectoryEmpty(destNorm)) {
+          await _deleteIfExists(Directory(destNorm));
+          if (await _tryRenameDirectory(
+            legacyRoot,
+            destNorm,
+            label: 'cache 根',
+          )) {
+            await _deleteEmptyCacheAncestors(
+              legacyRoot,
+              stopAt: path.dirname(destNorm),
+            );
+            continue;
+          }
+        }
+
+        await Directory(destNorm).create(recursive: true);
+        await _copyMissingTree(legacyRoot, destNorm);
+        await _deleteLegacyRootBestEffort(legacyRoot);
+        await _deleteEmptyCacheAncestors(
+          legacyRoot,
+          stopAt: path.dirname(destNorm),
+        );
+      }
+    } catch (e, st) {
+      _logger.warning('Migration053: cache 目录迁移失败（可忽略）', e, st);
+    }
+  }
+
+  /// 新根是否已有可启动的核心数据（`hive_storage` 下至少有一个文件）
+  static Future<bool> _hasCoreData(String dirPath) async {
+    final hive = Directory(path.join(dirPath, 'hive_storage'));
+    if (!await hive.exists()) return false;
+    try {
+      await for (final entity in hive.list(recursive: true, followLinks: false)) {
+        if (entity is File) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// 以新根为准：把旧根 / staging 中新根没有的项补进来，然后继续用新路径
+  static Future<void> _commitToNewRoot({
+    required String dataDir,
+    required String? legacy,
+    required String stagingPath,
+    required File marker,
+  }) async {
+    _logger.warning(
+      'Migration053: 新根已有 hive_storage，以新路径为准启动: $dataDir',
+    );
+    if (await Directory(stagingPath).exists()) {
+      await _mergeMissingFrom(source: stagingPath, dest: dataDir);
+      await _deleteIfExists(Directory(stagingPath));
+    }
+    if (legacy != null) {
+      await _mergeMissingFrom(source: legacy, dest: dataDir);
+      await pruneLegacyKeepingUncopied(legacy: legacy, dest: dataDir);
+    }
+    try {
+      if (await marker.exists()) await marker.delete();
+    } catch (_) {}
+  }
+
+  /// 把 [source] 中目标尚不存在的文件/目录补到 [dest]；目标已有的以新根为准不覆盖
+  static Future<void> _mergeMissingFrom({
+    required String source,
+    required String dest,
+  }) async {
+    final srcRoot = Directory(_fsPath(source));
+    if (!await srcRoot.exists()) return;
+    await Directory(dest).create(recursive: true);
+
+    await for (final entity in srcRoot.list(followLinks: false)) {
+      final name = path.basename(_stripLongPrefix(entity.path));
+      if (name == '.' || name == '..') continue;
+      final fromPath = path.join(source, name);
+      final toPath = await _resolveDestCounterpart(
+        destParent: dest,
+        legacyName: name,
+      );
+
+      if (entity is Directory) {
+        if (!await Directory(_fsPath(toPath)).exists()) {
+          _logger.info('Migration053: 补入目录 $fromPath → $toPath');
+          try {
+            await Directory(_fsPath(fromPath)).rename(_fsPath(toPath));
+          } catch (_) {
+            await _copyTree(fromPath, toPath);
+          }
+        } else {
+          await _mergeMissingFrom(source: fromPath, dest: toPath);
+        }
+      } else if (entity is File) {
+        final destFile = File(_fsPath(toPath));
+        if (!await destFile.exists()) {
+          try {
+            await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+          } catch (e) {
+            _logger.warning('Migration053: 补入文件失败 $fromPath: $e');
+          }
+        } else {
+          // 目标已有但明显更小：视为半成品，用源覆盖，避免 dest-wins 留下截断的 hive
+          try {
+            final srcLen = await File(_fsPath(fromPath)).length();
+            final destLen = await destFile.length();
+            if (srcLen > destLen) {
+              await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+            }
+          } catch (e) {
+            _logger.warning('Migration053: 比较/覆盖半成品失败 $fromPath: $e');
+          }
+        }
+      }
     }
   }
 
@@ -171,9 +384,7 @@ class Migration053 extends Migration {
           try {
             await Directory(_fsPath(fromPath)).rename(_fsPath(toPath));
           } catch (_) {
-            final result = Platform.isWindows
-                ? await _windowsRobocopyCopy(fromPath, toPath)
-                : await _dartCopyTree(fromPath, toPath);
+            final result = await _copyTree(fromPath, toPath);
             if (result.ok) {
               await _deleteLegacyRootBestEffort(fromPath);
             } else {
@@ -182,11 +393,7 @@ class Migration053 extends Migration {
           }
         } else {
           _logger.info('Migration053: 合并半成品目录 $fromPath → $toPath');
-          if (Platform.isWindows) {
-            await _windowsRobocopyCopy(fromPath, toPath);
-          } else {
-            await _dartCopyTree(fromPath, toPath);
-          }
+          await _copyTree(fromPath, toPath);
         }
       } else if (entity is File) {
         if (!await File(toPath).exists()) {
@@ -205,7 +412,7 @@ class Migration053 extends Migration {
     }
   }
 
-  /// 导入策略：整树 rename → copy 到 staging → 晋升 → 成功后再删源
+  /// 导入策略：整树 rename → 先搬核心顶层目录并晋升 → 最后再迁沙盒应用
   static Future<void> _importLegacyTree({
     required String legacy,
     required String dataDir,
@@ -214,7 +421,6 @@ class Migration053 extends Migration {
 
     /// [hadPartialSkip] 时只清掉已成功落在 [dataDir] 的项，legacy 仅留未拷贝内容
     Future<void> finalizeSuccess({required bool hadPartialSkip}) async {
-      await SandboxAppProcessKiller.closeProcessesUnderRoots([legacy]);
       if (hadPartialSkip) {
         await pruneLegacyKeepingUncopied(legacy: legacy, dest: dataDir);
       } else {
@@ -225,45 +431,283 @@ class Migration053 extends Migration {
     if (await _tryRenameDirectory(legacy, dataDir, label: '整树')) {
       return;
     }
-    await SandboxAppProcessKiller.closeProcessesUnderRoots([legacy, dataDir]);
-    await Future.delayed(const Duration(milliseconds: 1200));
     if (await _tryRenameDirectory(legacy, dataDir, label: '整树重试')) {
       return;
     }
 
+    _logger.warning(
+      'Migration053: 整树 rename 仍失败，改为先搬核心目录，沙盒应用放到最后',
+    );
+
+    // 上次可能已把部分顶层目录 rename 进 staging，先救回再重建
+    await _rescuePartialImportToLegacy(dataDir: stagingPath, legacy: legacy);
     await _deleteIfExists(Directory(stagingPath));
     await _deleteIfExists(Directory(dataDir));
 
-    final copyResult = Platform.isWindows
-        ? await _windowsRobocopyCopy(legacy, stagingPath)
-        : await _dartCopyTree(legacy, stagingPath);
-    if (!copyResult.ok) {
-      throw StateError(
-        'Migration053: 无法复制到 staging（请关闭占用文件的应用后重试）: $stagingPath',
+    var hadPartialSkip = false;
+
+    final coreResult = await _stageByTopLevelRenameOrCopy(
+      legacy: legacy,
+      dest: stagingPath,
+      sandboxContainers: false,
+    );
+    if (!coreResult.ok) {
+      _logger.warning(
+        'Migration053: 无法搬到 staging，仍以新根继续: $stagingPath',
       );
-    }
-    var hadPartialSkip = copyResult.partialSkip;
+      await Directory(dataDir).create(recursive: true);
+      await _mergeMissingFrom(source: legacy, dest: dataDir);
+      if (await Directory(stagingPath).exists()) {
+        await _mergeMissingFrom(source: stagingPath, dest: dataDir);
+        await _deleteIfExists(Directory(stagingPath));
+      }
+      hadPartialSkip = true;
+    } else {
+      hadPartialSkip = coreResult.partialSkip;
 
-    if (await _tryRenameDirectory(stagingPath, dataDir, label: 'staging 晋升')) {
-      await finalizeSuccess(hadPartialSkip: hadPartialSkip);
-      return;
+      final coreStaged = await Directory(stagingPath).exists() &&
+          !await _isDirectoryEmpty(stagingPath);
+      if (coreStaged) {
+        if (!await _tryRenameDirectory(
+          stagingPath,
+          dataDir,
+          label: 'staging 晋升',
+        )) {
+          final promoteResult = await _copyTree(stagingPath, dataDir);
+          if (!promoteResult.ok) {
+            _logger.warning(
+              'Migration053: staging 无法完整晋升到 $dataDir，合并已有内容',
+            );
+            await _mergeMissingFrom(source: stagingPath, dest: dataDir);
+            hadPartialSkip = true;
+          } else {
+            hadPartialSkip = hadPartialSkip || promoteResult.partialSkip;
+          }
+          await _deleteIfExists(Directory(stagingPath));
+        }
+      } else {
+        await Directory(dataDir).create(recursive: true);
+        await _deleteIfExists(Directory(stagingPath));
+      }
     }
 
-    final promoteResult = Platform.isWindows
-        ? await _windowsRobocopyCopy(stagingPath, dataDir)
-        : await _dartCopyTree(stagingPath, dataDir);
-    if (!promoteResult.ok) {
-      throw StateError('Migration053: staging 无法晋升到 $dataDir');
+    final appResult = await _stageByTopLevelRenameOrCopy(
+      legacy: legacy,
+      dest: dataDir,
+      sandboxContainers: true,
+    );
+    if (!appResult.ok) {
+      _logger.warning(
+        'Migration053: 沙盒应用未能迁入新根，核心数据已在 $dataDir，将保留旧路径应用',
+      );
+      hadPartialSkip = true;
+    } else {
+      hadPartialSkip = hadPartialSkip || appResult.partialSkip;
     }
-    hadPartialSkip = hadPartialSkip || promoteResult.partialSkip;
 
-    await _deleteIfExists(Directory(stagingPath));
     await finalizeSuccess(hadPartialSkip: hadPartialSkip);
+  }
+
+  /// 按顶层项搬入 [dest]：同卷且未被锁则 rename（大目录几乎瞬时）；
+  /// 失败再 copy，源仍保留。
+  ///
+  /// [sandboxContainers] 为 false 时只搬核心数据（hive / models / 配置等）；
+  /// 为 true 时只搬 `bundled_apps` / `installed_apps`（及已改名的 `app` / `iapp`）。
+  /// 沙盒容器整目录 rename 失败后，对其中每个应用再走 rename → copy，
+  /// 避免单个被锁应用拖慢整棵 `bundled_apps` / `installed_apps`。
+  static Future<({bool ok, bool partialSkip})> _stageByTopLevelRenameOrCopy({
+    required String legacy,
+    required String dest,
+    required bool sandboxContainers,
+  }) async {
+    await Directory(_fsPath(dest)).create(recursive: true);
+    var anyOk = false;
+    var partialSkip = false;
+    var hadMatch = false;
+
+    final children = await _listDirectChildren(legacy);
+    for (final entity in children) {
+      final name = path.basename(_stripLongPrefix(entity.path));
+      if (name == '.' || name == '..') continue;
+      if (_isSandboxAppContainerName(name) != sandboxContainers) continue;
+      hadMatch = true;
+
+      final fromPath = path.join(legacy, name);
+      final toPath = await _resolveDestCounterpart(
+        destParent: dest,
+        legacyName: name,
+      );
+
+      if (entity is Directory) {
+        final destExists = await Directory(_fsPath(toPath)).exists();
+        if (!destExists &&
+            await _tryRenameDirectory(fromPath, toPath, label: '顶层 $name')) {
+          anyOk = true;
+          continue;
+        }
+        if (sandboxContainers) {
+          _logger.info(
+            destExists
+                ? 'Migration053: 目标已有 $toPath，按应用 rename/copy'
+                : 'Migration053: 顶层 $name rename 失败，按应用 rename/copy',
+          );
+          final moved = await _moveSandboxAppsRenameOrCopy(
+            legacyContainer: fromPath,
+            destContainer: toPath,
+          );
+          if (moved.ok) {
+            anyOk = true;
+          }
+          partialSkip = partialSkip || moved.partialSkip || !moved.ok;
+          continue;
+        }
+        _logger.info('Migration053: 顶层 $name rename 失败，改为复制该子树');
+        final copied = await _copyTree(fromPath, toPath);
+        if (copied.ok) {
+          anyOk = true;
+          partialSkip = partialSkip || copied.partialSkip;
+        } else {
+          partialSkip = true;
+          _logger.warning('Migration053: 顶层目录复制失败，保留原路径: $fromPath');
+        }
+      } else if (entity is File) {
+        try {
+          await File(_fsPath(fromPath)).rename(_fsPath(toPath));
+          anyOk = true;
+        } catch (_) {
+          try {
+            await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+            anyOk = true;
+          } catch (e) {
+            partialSkip = true;
+            _logger.warning('Migration053: 顶层文件跳过 $fromPath: $e');
+          }
+        }
+      }
+    }
+
+    if (!hadMatch) {
+      return (ok: true, partialSkip: false);
+    }
+    final staged =
+        await Directory(dest).exists() && !await _isDirectoryEmpty(dest);
+    return (ok: anyOk && staged, partialSkip: partialSkip);
+  }
+
+  /// 沙盒容器内每个应用 / 旁路文件：先 rename，失败再 copy。
+  static Future<({bool ok, bool partialSkip})> _moveSandboxAppsRenameOrCopy({
+    required String legacyContainer,
+    required String destContainer,
+  }) async {
+    await Directory(_fsPath(destContainer)).create(recursive: true);
+    var anyOk = false;
+    var partialSkip = false;
+    var hadMatch = false;
+
+    final children = await _listDirectChildren(legacyContainer);
+    for (final entity in children) {
+      final name = path.basename(_stripLongPrefix(entity.path));
+      if (name == '.' || name == '..') continue;
+      hadMatch = true;
+      final fromPath = path.join(legacyContainer, name);
+      final toPath = path.join(destContainer, name);
+
+      if (entity is Directory) {
+        if (await _tryRenameDirectory(fromPath, toPath, label: '应用 $name')) {
+          anyOk = true;
+          continue;
+        }
+        _logger.info('Migration053: 应用 $name rename 失败，改为复制');
+        final copied = await _copyTree(fromPath, toPath);
+        if (copied.ok) {
+          anyOk = true;
+          partialSkip = partialSkip || copied.partialSkip;
+        } else {
+          partialSkip = true;
+          _logger.warning('Migration053: 应用复制失败，保留原路径: $fromPath');
+        }
+      } else if (entity is File) {
+        try {
+          await File(_fsPath(fromPath)).rename(_fsPath(toPath));
+          anyOk = true;
+        } catch (_) {
+          try {
+            await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+            anyOk = true;
+          } catch (e) {
+            partialSkip = true;
+            _logger.warning('Migration053: 应用目录文件跳过 $fromPath: $e');
+          }
+        }
+      }
+    }
+
+    if (!hadMatch) {
+      return (ok: true, partialSkip: false);
+    }
+    if (await _isDirectoryEmpty(legacyContainer)) {
+      await _deleteIfExists(Directory(_fsPath(legacyContainer)));
+    }
+    return (ok: anyOk, partialSkip: partialSkip);
+  }
+
+  static Future<List<FileSystemEntity>> _listDirectChildren(String dirPath) async {
+    final dir = Directory(_fsPath(dirPath));
+    if (!await dir.exists()) return const [];
+    try {
+      return await dir.list(followLinks: false).toList();
+    } catch (e) {
+      _logger.warning('Migration053: 无法列举顶层目录 $dirPath: $e');
+      return const [];
+    }
+  }
+
+  static Future<({bool ok, bool partialSkip})> _copyTree(
+    String src,
+    String dest,
+  ) async {
+    if (Platform.isWindows) {
+      return _windowsRobocopyCopy(src, dest);
+    }
+    if (Platform.isMacOS) {
+      final cloned = await _macosCloneTree(src, dest);
+      if (cloned.ok) return cloned;
+    }
+    return _dartCopyTree(src, dest);
+  }
+
+  /// APFS clonefile：同盘大文件几乎瞬时，失败再回退 Dart 复制
+  static Future<({bool ok, bool partialSkip})> _macosCloneTree(
+    String src,
+    String dest,
+  ) async {
+    try {
+      await Directory(dest).create(recursive: true);
+      final result = await Process.run('cp', ['-acR', '$src/.', dest]);
+      if (result.exitCode == 0 && await Directory(dest).exists()) {
+        _logger.info('Migration053: cp -c clone $src → $dest');
+        // clone 成功也不保证每个文件都到了（占用文件可能被跳过），走 prune 而不是整棵删源
+        return (ok: true, partialSkip: true);
+      }
+      _logger.warning(
+        'Migration053: cp -c 失败 exit=${result.exitCode} '
+        '${result.stderr.toString().trim()}',
+      );
+      return (ok: false, partialSkip: false);
+    } catch (e) {
+      _logger.warning('Migration053: cp -c 执行失败: $e');
+      return (ok: false, partialSkip: false);
+    }
   }
 
   /// 对照 [dest]，从 [legacy] 删除已成功拷贝的文件/空目录，只留下未拷贝成功的内容。
   ///
   /// 文件以「目标存在且大小一致」视为拷贝成功；目录在子项裁剪后若为空则删除。
+  /// 源删除失败视为垃圾残留，不阻断迁移。
+  ///
+  /// `bundled_apps` / `installed_apps` 下每个应用目录视为整体：只要该应用有任一
+  /// 文件未拷成功，就整份保留在原路径，并从 `apps.json` 注销。
+  /// 应用已完整拷到新根时，即使源目录删不掉也不从 `apps.json` 移除。
   static Future<void> pruneLegacyKeepingUncopied({
     required String legacy,
     required String dest,
@@ -271,10 +715,17 @@ class Migration053 extends Migration {
     final legacyRoot = Directory(_fsPath(legacy));
     if (!await legacyRoot.exists()) return;
 
+    final failedSandboxApps = <String>{};
     await _pruneLegacyKeepingUncopiedRecursive(
       legacyDir: legacy,
       destDir: dest,
+      destRoot: dest,
+      failedSandboxApps: failedSandboxApps,
     );
+
+    if (failedSandboxApps.isNotEmpty) {
+      await _stripFailedAppsFromAppsJson(dest, failedSandboxApps);
+    }
 
     if (await _isDirectoryEmpty(legacy)) {
       await _deleteLegacyRootBestEffort(legacy);
@@ -285,9 +736,45 @@ class Migration053 extends Migration {
     );
   }
 
+  static bool _isSandboxAppContainerName(String name) {
+    return name == SupportLayout.legacyBundledAppsDirName ||
+        name == SupportLayout.legacyInstalledAppsDirName ||
+        name == SupportLayout.appDirName ||
+        name == SupportLayout.iappDirName;
+  }
+
+  /// 旧根 `bundled_apps`/`installed_apps` 在新根可能已改名为 `app`/`iapp`
+  static Future<String> _resolveDestCounterpart({
+    required String destParent,
+    required String legacyName,
+  }) async {
+    final sameName = path.join(destParent, legacyName);
+    if (await Directory(_fsPath(sameName)).exists() ||
+        await File(_fsPath(sameName)).exists()) {
+      return sameName;
+    }
+    final renamed = switch (legacyName) {
+      SupportLayout.legacyBundledAppsDirName => SupportLayout.appDirName,
+      SupportLayout.legacyInstalledAppsDirName => SupportLayout.iappDirName,
+      SupportLayout.appDirName => SupportLayout.legacyBundledAppsDirName,
+      SupportLayout.iappDirName => SupportLayout.legacyInstalledAppsDirName,
+      _ => null,
+    };
+    if (renamed != null) {
+      final mapped = path.join(destParent, renamed);
+      if (await Directory(_fsPath(mapped)).exists() ||
+          await File(_fsPath(mapped)).exists()) {
+        return mapped;
+      }
+    }
+    return sameName;
+  }
+
   static Future<void> _pruneLegacyKeepingUncopiedRecursive({
     required String legacyDir,
     required String destDir,
+    required String destRoot,
+    required Set<String> failedSandboxApps,
   }) async {
     final source = Directory(_fsPath(legacyDir));
     if (!await source.exists()) return;
@@ -305,17 +792,40 @@ class Migration053 extends Migration {
       return;
     }
 
+    final inAppContainer = _isSandboxAppContainerName(
+      path.basename(_stripLongPrefix(legacyDir)),
+    );
+
     for (final entity in entities) {
       final name = path.basename(_stripLongPrefix(entity.path));
       if (name == '.' || name == '..') continue;
       final legacyChild = path.join(legacyDir, name);
-      final destChild = path.join(destDir, name);
+      final destChild = await _resolveDestCounterpart(
+        destParent: destDir,
+        legacyName: name,
+      );
 
       if (entity is Directory) {
+        if (inAppContainer) {
+          // 沙盒应用目录：任一文件未迁成功则整份应用留在原路径
+          if (await _treeFullyCopied(legacyChild, destChild)) {
+            await _deleteIfExists(Directory(_fsPath(legacyChild)));
+          } else {
+            failedSandboxApps.add(name);
+            // 新根里的残缺副本不能再当已安装应用用，避免启动时被 apps.json / 目录扫描加回来
+            await _deleteIfExists(Directory(_fsPath(destChild)));
+            _logger.warning(
+              'Migration053: 应用未完整拷贝，整份保留原路径并从新根注销: $legacyChild',
+            );
+          }
+          continue;
+        }
         if (await Directory(_fsPath(destChild)).exists()) {
           await _pruneLegacyKeepingUncopiedRecursive(
             legacyDir: legacyChild,
             destDir: destChild,
+            destRoot: destRoot,
+            failedSandboxApps: failedSandboxApps,
           );
           if (await _isDirectoryEmpty(legacyChild)) {
             await _deleteIfExists(Directory(_fsPath(legacyChild)));
@@ -331,12 +841,108 @@ class Migration053 extends Migration {
             await File(_fsPath(legacyChild)).delete();
           } catch (e) {
             _logger.warning(
-              'Migration053: 清理已拷贝 legacy 文件失败 $legacyChild: $e',
+              'Migration053: 源文件删除失败，保留为垃圾文件: $legacyChild ($e)',
             );
           }
         }
       }
     }
+  }
+
+  /// 未迁入新根的沙盒应用从 `apps.json` 注销，启动后不再出现在已安装列表
+  static Future<void> _stripFailedAppsFromAppsJson(
+    String destRoot,
+    Set<String> failedFolders,
+  ) async {
+    if (failedFolders.isEmpty) return;
+    final candidates = [
+      path.join(destRoot, SupportLayout.iappDirName, 'apps.json'),
+      path.join(
+        destRoot,
+        SupportLayout.legacyInstalledAppsDirName,
+        'apps.json',
+      ),
+    ];
+    for (final jsonPath in candidates) {
+      final file = File(_fsPath(jsonPath));
+      if (!await file.exists()) continue;
+      try {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is! Map<String, dynamic>) continue;
+        final apps = decoded['apps'];
+        if (apps is! List) continue;
+
+        final kept = <dynamic>[];
+        var removed = 0;
+        for (final raw in apps) {
+          if (raw is Map && _appsJsonEntryMatchesFailed(raw, failedFolders)) {
+            removed++;
+            continue;
+          }
+          kept.add(raw);
+        }
+        if (removed == 0) continue;
+
+        decoded['apps'] = kept;
+        await file.writeAsString(
+          const JsonEncoder.withIndent('  ').convert(decoded),
+        );
+        _logger.warning(
+          'Migration053: 已从 apps.json 移除 $removed 个未迁成功的应用: $jsonPath'
+          ' folders=$failedFolders',
+        );
+      } catch (e) {
+        _logger.warning('Migration053: 更新 apps.json 失败 $jsonPath: $e');
+      }
+    }
+  }
+
+  static bool _appsJsonEntryMatchesFailed(
+    Map<dynamic, dynamic> entry,
+    Set<String> failedFolders,
+  ) {
+    final id = entry['id']?.toString();
+    final folder = entry['folder']?.toString();
+    if (id != null && failedFolders.contains(id)) return true;
+    if (folder != null && failedFolders.contains(folder)) return true;
+    final external = entry['externalPath']?.toString();
+    if (external == null || external.isEmpty) return false;
+    final normalized = path.normalize(external);
+    final parts = path.split(normalized);
+    return parts.any(failedFolders.contains);
+  }
+
+  /// [srcDir] 中每个文件都已出现在 [destDir] 且大小一致
+  static Future<bool> _treeFullyCopied(String srcDir, String destDir) async {
+    final source = Directory(_fsPath(srcDir));
+    if (!await source.exists()) return true;
+    if (!await Directory(_fsPath(destDir)).exists()) return false;
+
+    try {
+      await for (final entity in source.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is! File) continue;
+        final rel = path.relative(
+          _stripLongPrefix(entity.path),
+          from: _stripLongPrefix(srcDir),
+        );
+        final destFile = path.join(destDir, rel);
+        if (!await _destFileMatchesSource(
+          sourcePath: _stripLongPrefix(entity.path),
+          destPath: destFile,
+        )) {
+          return false;
+        }
+      }
+    } catch (e) {
+      _logger.warning(
+        'Migration053: 无法校验应用树完整性，整份保留: $srcDir ($e)',
+      );
+      return false;
+    }
+    return true;
   }
 
   static Future<bool> _destFileMatchesSource({
@@ -360,7 +966,7 @@ class Migration053 extends Migration {
     required String label,
   }) async {
     try {
-      await Directory(from).rename(to);
+      await Directory(_fsPath(from)).rename(_fsPath(to));
       _logger.info('Migration053: $label rename 成功 $from → $to');
       return true;
     } catch (e) {
@@ -369,12 +975,16 @@ class Migration053 extends Migration {
     }
   }
 
-  /// Windows robocopy /MOVE：把 [src] 整树搬到 [dest]
+  /// Windows：先复制再尽力删源。源删除失败视为垃圾残留，不让迁移失败。
   static Future<({bool ok, bool partialSkip})> _windowsRobocopyMove(
     String src,
     String dest,
   ) async {
-    return _windowsRobocopy(src, dest, move: true);
+    final copied = await _windowsRobocopyCopy(src, dest);
+    if (copied.ok && !copied.partialSkip) {
+      await _deleteLegacyRootBestEffort(src);
+    }
+    return copied;
   }
 
   /// Windows robocopy /E：只复制不删源（用于 staging；扛长路径 / 异常文件名）
@@ -400,6 +1010,7 @@ class Migration053 extends Migration {
         dest,
         '/E',
         if (move) '/MOVE',
+        if (!move) '/MT:8',
         '/COPY:DAT',
         '/R:1',
         '/W:1',
@@ -491,7 +1102,9 @@ class Migration053 extends Migration {
         await entity.delete(recursive: true);
       }
     } catch (e) {
-      _logger.warning('清理失败 ${entity.path}: $e');
+      _logger.warning(
+        'Migration053: 删除失败，保留为垃圾文件，不影响迁移: ${entity.path} ($e)',
+      );
     }
   }
 
@@ -525,8 +1138,50 @@ class Migration053 extends Migration {
     } catch (e) {
       // 句柄未释放时删不掉很常见；数据已在新根，不应让导入失败
       _logger.warning(
-        'Migration053: legacy 目录未能完全删除（可稍后手动删）: $legacyDir ($e)',
+        'Migration053: 源目录删除失败，保留为垃圾目录，不影响迁移: $legacyDir ($e)',
       );
+    }
+  }
+
+  /// 旧 cache 根及其空父目录删到 [stopAt] 为止（Windows 顺带清掉 Company 层）
+  static Future<void> _deleteEmptyCacheAncestors(
+    String legacyCacheRoot, {
+    required String stopAt,
+  }) async {
+    var current = path.normalize(legacyCacheRoot);
+    final stop = path.normalize(stopAt);
+    while (current.isNotEmpty && !path.equals(current, stop)) {
+      if (!await _isDirectoryEmpty(current)) return;
+      await _deleteIfExists(Directory(current));
+      current = path.normalize(path.dirname(current));
+    }
+  }
+
+  /// 只拷目标尚不存在的文件，不覆盖（避免冲掉已打开的当天日志）
+  static Future<void> _copyMissingTree(String source, String dest) async {
+    final srcRoot = Directory(_fsPath(source));
+    if (!await srcRoot.exists()) return;
+    await Directory(_fsPath(dest)).create(recursive: true);
+
+    try {
+      await for (final entity in srcRoot.list(followLinks: false)) {
+        final name = path.basename(_stripLongPrefix(entity.path));
+        if (name == '.' || name == '..') continue;
+        final fromPath = path.join(source, name);
+        final toPath = path.join(dest, name);
+        if (entity is Directory) {
+          await _copyMissingTree(fromPath, toPath);
+        } else if (entity is File) {
+          if (await File(_fsPath(toPath)).exists()) continue;
+          try {
+            await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+          } catch (e) {
+            _logger.warning('Migration053: 拷贝 cache 失败 $fromPath: $e');
+          }
+        }
+      }
+    } catch (e) {
+      _logger.warning('Migration053: 列举 cache 目录失败 $source: $e');
     }
   }
 
@@ -603,11 +1258,12 @@ class Migration053 extends Migration {
         break;
       }
       if (hasChild) {
-        _logger.warning('Migration053: 就地改名目标非空，清理后重试: $toPath');
-        await _deleteIfExists(to);
-      } else {
-        await to.delete();
+        _logger.warning('Migration053: 就地改名目标非空，合并进目标而不覆盖: $toPath');
+        await _mergeMissingFrom(source: fromPath, dest: toPath);
+        await _deleteIfExists(from);
+        return;
       }
+      await _deleteIfExists(to);
     }
 
     try {
@@ -623,7 +1279,9 @@ class Migration053 extends Migration {
       try {
         await from.delete(recursive: true);
       } catch (delErr) {
-        _logger.warning('就地改名后清理源目录失败（可忽略）: $delErr');
+        _logger.warning(
+          'Migration053: 源目录删除失败，保留为垃圾目录，不影响迁移: $delErr',
+        );
       }
     }
   }
@@ -695,12 +1353,16 @@ class Migration053 extends Migration {
       final appData = Platform.environment['APPDATA'];
       if (appData != null) {
         result.add(
-          path.join(appData, 'com.litevar.agentos.desktop', 'AgentOS Desktop'),
+          path.join(
+            appData,
+            SupportLayout.legacyWindowsCompanyFolder,
+            SupportLayout.legacyWindowsProductFolder,
+          ),
         );
       }
     } else {
       result.add(
-        path.join(parent, 'com.litevar.agentos.desktop.agentosDesktop'),
+        path.join(parent, SupportLayout.legacyMacosBundleFolder),
       );
     }
 

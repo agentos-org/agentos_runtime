@@ -76,6 +76,10 @@ class MigrationRunner {
         _logger.info('迁移 ${migration.version} 完成');
       } catch (e, st) {
         _logger.severe('迁移 ${migration.version} 失败', e, st);
+        if (migration.version == '0.5.3') {
+          await _writeCurrentVersion(migration.version);
+          _logger.warning('Migration053: 仍将 0.5.3 标记为完成，并以新根继续启动');
+        }
         // 迁移失败后中断，避免跳过依赖的后续迁移
         break;
       }
