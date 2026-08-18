@@ -201,7 +201,11 @@ class SupportLayout {
   /// 目录是否含有需要迁移的有效数据
   static Future<bool> hasMeaningfulData(String dirPath) async {
     final dir = Directory(dirPath);
-    if (!await dir.exists()) return false;
+    try {
+      if (!await dir.exists()) return false;
+    } catch (_) {
+      return false;
+    }
 
     const markers = [
       migrationStateFileName,
@@ -220,13 +224,17 @@ class SupportLayout {
     ];
 
     for (final name in markers) {
-      final candidate = path.join(dirPath, name);
-      if (await FileSystemEntity.isFile(candidate)) return true;
-      final d = Directory(candidate);
-      if (await d.exists()) {
-        await for (final _ in d.list(followLinks: false)) {
-          return true;
+      try {
+        final candidate = path.join(dirPath, name);
+        if (await FileSystemEntity.isFile(candidate)) return true;
+        final d = Directory(candidate);
+        if (await d.exists()) {
+          await for (final _ in d.list(followLinks: false)) {
+            return true;
+          }
         }
+      } catch (_) {
+        // 单个 marker 检查失败则跳过，继续看其它标记
       }
     }
     return false;

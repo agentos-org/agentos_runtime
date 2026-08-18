@@ -150,6 +150,55 @@ void main() {
       expect(await Directory(legacyDir).exists(), isFalse);
     });
 
+    test('import falls back to partial copy when full tree rename is blocked',
+        () async {
+      await Directory(path.join(legacyDir, 'hive_storage')).create(recursive: true);
+      await File(path.join(legacyDir, 'hive_storage', 'box.hive'))
+          .writeAsString('legacy-hive');
+      await Directory(path.join(legacyDir, 'models')).create(recursive: true);
+      await File(path.join(legacyDir, 'models', 'a.gguf')).writeAsString('model');
+      await File(path.join(legacyDir, 'migration_state.json')).writeAsString(
+        jsonEncode({'version': '0.4.0'}),
+      );
+
+      // 模拟 Windows 整树 rename 失败：目标路径被同名文件占用
+      await File(dataDir).writeAsString('blocks-rename');
+
+      await Migration053.importLegacyIfNeeded(
+        dataDir: dataDir,
+        legacyDataDirs: [legacyDir],
+      );
+
+      expect(
+        await File(path.join(dataDir, 'hive_storage', 'box.hive')).exists(),
+        isTrue,
+      );
+      expect(await File(path.join(dataDir, 'models', 'a.gguf')).exists(), isTrue);
+      expect(await Directory(legacyDir).exists(), isFalse);
+    });
+
+    test('importLegacyIfNeeded never throws on unwritable target parent',
+        () async {
+      // Windows 无 /dev/null 语义；仅验证 Unix 上外层 try 吞异常
+      if (Platform.isWindows) return;
+
+      await Directory(path.join(legacyDir, 'hive_storage')).create(recursive: true);
+      await File(path.join(legacyDir, 'hive_storage', 'box.hive'))
+          .writeAsString('data');
+
+      // /dev/null 是文件，无法在其下创建目录；外层 try 应吞掉异常
+      await Migration053.importLegacyIfNeeded(
+        dataDir: path.join('/dev/null', 'com.litevar.agentos'),
+        legacyDataDirs: [legacyDir],
+      );
+
+      // 源数据不应被误删（导入未能完成）
+      expect(
+        await File(path.join(legacyDir, 'hive_storage', 'box.hive')).exists(),
+        isTrue,
+      );
+    });
+
     test('import recovers from incomplete marker and failed boot residue',
         () async {
       await Directory(path.join(legacyDir, 'hive_storage')).create(recursive: true);

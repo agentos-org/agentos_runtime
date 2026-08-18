@@ -32,10 +32,22 @@ class Migration053 extends Migration {
 
   @override
   Future<void> migrate(String appSupportPath) async {
-    await _renameLegacyAppDirsInPlace(appSupportPath);
-    await _rewriteJsonAbsolutePaths(appSupportPath);
-    await Directory(SupportLayout.appDir(appSupportPath)).create(recursive: true);
-    await Directory(SupportLayout.iappDir(appSupportPath)).create(recursive: true);
+    try {
+      await _renameLegacyAppDirsInPlace(appSupportPath);
+    } catch (e, st) {
+      _logger.warning('Migration053: 就地改名跳过部分目录', e, st);
+    }
+    try {
+      await _rewriteJsonAbsolutePaths(appSupportPath);
+    } catch (e, st) {
+      _logger.warning('Migration053: JSON 路径重写跳过部分文件', e, st);
+    }
+    try {
+      await Directory(SupportLayout.appDir(appSupportPath)).create(recursive: true);
+      await Directory(SupportLayout.iappDir(appSupportPath)).create(recursive: true);
+    } catch (e) {
+      _logger.warning('Migration053: 创建 app/iapp 目录失败（可忽略）: $e');
+    }
   }
 
   @override
@@ -44,7 +56,11 @@ class Migration053 extends Migration {
       _logger.warning('Migration053 migrateAfterHive: Hive 未初始化，跳过');
       return;
     }
-    await _rewriteHiveAbsolutePaths(appSupportPath);
+    try {
+      await _rewriteHiveAbsolutePaths(appSupportPath);
+    } catch (e, st) {
+      _logger.warning('Migration053 migrateAfterHive: 跳过部分 Hive 路径重写', e, st);
+    }
   }
 
   /// 未完成导入标记（放在 dataDir 同级，避免依赖半成品 dataDir）
@@ -71,18 +87,41 @@ class Migration053 extends Migration {
     required String dataDir,
     required List<String> legacyDataDirs,
   }) async {
+    try {
+      await _importLegacyIfNeededImpl(
+        dataDir: dataDir,
+        legacyDataDirs: legacyDataDirs,
+      );
+    } catch (e, st) {
+      // 任何未预料异常都不得阻断启动；尽量确保新根目录可用
+      _logger.warning(
+        'Migration053: 导入过程异常，跳过并以新根继续: $dataDir',
+        e,
+        st,
+      );
+      try {
+        await _ensureDirectoryPath(dataDir);
+        await Directory(dataDir).create(recursive: true);
+      } catch (_) {}
+    }
+  }
+
+  static Future<void> _importLegacyIfNeededImpl({
+    required String dataDir,
+    required List<String> legacyDataDirs,
+  }) async {
     final marker = File(_importMarkerPath(dataDir));
     final stagingPath = _importStagingPath(dataDir);
 
     final legacyPeek = await _findLegacySource(dataDir, legacyDataDirs);
-    final stagingExists = await Directory(stagingPath).exists();
+    final stagingExists = await _directoryExists(stagingPath);
 
     // staging 已有核心数据、新根还没有：先晋升，避免回滚
     if (stagingExists &&
         await _hasCoreData(stagingPath) &&
         !await _hasCoreData(dataDir)) {
       _logger.warning('Migration053: staging 已有 hive_storage，晋升到新根');
-      if (await Directory(dataDir).exists() &&
+      if (await _directoryExists(dataDir) &&
           !await _isDirectoryEmpty(dataDir)) {
         await _mergeMissingFrom(source: stagingPath, dest: dataDir);
         await _deleteIfExists(Directory(stagingPath));
@@ -102,8 +141,8 @@ class Migration053 extends Migration {
     // 新根已有 hive_storage：以新路径为准，不再回滚；有旧根残留则补拷缺失项
     if (await _hasCoreData(dataDir)) {
       final hasLeftover = legacyPeek != null ||
-          await Directory(stagingPath).exists() ||
-          await marker.exists();
+          await _directoryExists(stagingPath) ||
+          await _fileExists(marker.path);
       if (hasLeftover) {
         await _commitToNewRoot(
           dataDir: dataDir,
@@ -118,8 +157,8 @@ class Migration053 extends Migration {
     }
 
     // 未完成导入 / 双根并存 / 残留 staging：先救回独有数据，再清理半成品重试
-    final needsRescueCleanup = await marker.exists() ||
-        await Directory(stagingPath).exists() ||
+    final needsRescueCleanup = await _fileExists(marker.path) ||
+        await _directoryExists(stagingPath) ||
         (legacyPeek != null && await SupportLayout.hasMeaningfulData(dataDir));
     if (needsRescueCleanup) {
       _logger.warning(
@@ -151,7 +190,7 @@ class Migration053 extends Migration {
         await _deleteIfExists(Directory(stagingPath));
       }
       try {
-        if (await marker.exists()) await marker.delete();
+        if (await _fileExists(marker.path)) await marker.delete();
       } catch (_) {}
     }
 
@@ -161,7 +200,9 @@ class Migration053 extends Migration {
       return;
     }
 
-    if (await Directory(dataDir).exists()) {
+    if (await _fileExists(dataDir)) {
+      await _ensureDirectoryPath(dataDir);
+    } else if (await _directoryExists(dataDir)) {
       if (!await _isDirectoryEmpty(dataDir)) {
         await _rescuePartialImportToLegacy(dataDir: dataDir, legacy: legacy);
         await _deleteIfExists(Directory(dataDir));
@@ -171,20 +212,24 @@ class Migration053 extends Migration {
     }
 
     _logger.info('Migration053: 开始从 legacy 导入 $legacy → $dataDir');
-    await Directory(path.dirname(dataDir)).create(recursive: true);
-    await marker.writeAsString(
-      jsonEncode({
-        'legacy': legacy,
-        'dataDir': dataDir,
-        'startedAt': DateTime.now().toIso8601String(),
-      }),
-      flush: true,
-    );
+    try {
+      await Directory(path.dirname(dataDir)).create(recursive: true);
+      await marker.writeAsString(
+        jsonEncode({
+          'legacy': legacy,
+          'dataDir': dataDir,
+          'startedAt': DateTime.now().toIso8601String(),
+        }),
+        flush: true,
+      );
+    } catch (e) {
+      _logger.warning('Migration053: 写入导入标记失败，继续导入: $e');
+    }
 
     try {
       await _importLegacyTree(legacy: legacy, dataDir: dataDir);
       try {
-        if (await marker.exists()) await marker.delete();
+        if (await _fileExists(marker.path)) await marker.delete();
       } catch (_) {}
       _logger.info('Migration053: legacy 导入完成');
     } catch (e, st) {
@@ -193,13 +238,22 @@ class Migration053 extends Migration {
         e,
         st,
       );
-      await Directory(dataDir).create(recursive: true);
-      await _commitToNewRoot(
-        dataDir: dataDir,
-        legacy: legacy,
-        stagingPath: stagingPath,
-        marker: marker,
-      );
+      try {
+        await _ensureDirectoryPath(dataDir);
+        await Directory(dataDir).create(recursive: true);
+        await _commitToNewRoot(
+          dataDir: dataDir,
+          legacy: legacy,
+          stagingPath: stagingPath,
+          marker: marker,
+        );
+      } catch (commitErr, commitSt) {
+        _logger.warning(
+          'Migration053: 失败后补合并也跳过: $dataDir',
+          commitErr,
+          commitSt,
+        );
+      }
     }
   }
 
@@ -226,7 +280,7 @@ class Migration053 extends Migration {
         final legacyRoot = path.normalize(candidate);
         if (!seen.add(legacyRoot)) continue;
         if (path.equals(legacyRoot, destNorm)) continue;
-        if (!await Directory(legacyRoot).exists()) continue;
+        if (!await _directoryExists(legacyRoot)) continue;
 
         if (await _isDirectoryEmpty(legacyRoot)) {
           await _deleteIfExists(Directory(legacyRoot));
@@ -240,7 +294,7 @@ class Migration053 extends Migration {
         _logger.info('Migration053: 导入 cache $legacyRoot → $destNorm');
         await Directory(path.dirname(destNorm)).create(recursive: true);
 
-        if (!await Directory(destNorm).exists() ||
+        if (!await _directoryExists(destNorm) ||
             await _isDirectoryEmpty(destNorm)) {
           await _deleteIfExists(Directory(destNorm));
           if (await _tryRenameDirectory(
@@ -271,8 +325,10 @@ class Migration053 extends Migration {
 
   /// 新根是否已有可启动的核心数据（`hive_storage` 下至少有一个文件）
   static Future<bool> _hasCoreData(String dirPath) async {
-    final hive = Directory(path.join(dirPath, 'hive_storage'));
-    if (!await hive.exists()) return false;
+    final hivePath = path.join(dirPath, 'hive_storage');
+    if (!await _directoryExists(hivePath)) return false;
+    final hive = await _resolveDirectory(hivePath);
+    if (hive == null) return false;
     try {
       await for (final entity in hive.list(recursive: true, followLinks: false)) {
         if (entity is File) return true;
@@ -291,16 +347,20 @@ class Migration053 extends Migration {
     _logger.warning(
       'Migration053: 新根已有 hive_storage，以新路径为准启动: $dataDir',
     );
-    if (await Directory(stagingPath).exists()) {
-      await _mergeMissingFrom(source: stagingPath, dest: dataDir);
-      await _deleteIfExists(Directory(stagingPath));
-    }
-    if (legacy != null) {
-      await _mergeMissingFrom(source: legacy, dest: dataDir);
-      await pruneLegacyKeepingUncopied(legacy: legacy, dest: dataDir);
+    try {
+      if (await _directoryExists(stagingPath)) {
+        await _mergeMissingFrom(source: stagingPath, dest: dataDir);
+        await _deleteIfExists(Directory(stagingPath));
+      }
+      if (legacy != null) {
+        await _mergeMissingFrom(source: legacy, dest: dataDir);
+        await pruneLegacyKeepingUncopied(legacy: legacy, dest: dataDir);
+      }
+    } catch (e, st) {
+      _logger.warning('Migration053: 补合并跳过部分内容: $dataDir', e, st);
     }
     try {
-      if (await marker.exists()) await marker.delete();
+      if (await _fileExists(marker.path)) await marker.delete();
     } catch (_) {}
   }
 
@@ -309,50 +369,69 @@ class Migration053 extends Migration {
     required String source,
     required String dest,
   }) async {
-    final srcRoot = Directory(_fsPath(source));
-    if (!await srcRoot.exists()) return;
-    await Directory(dest).create(recursive: true);
+    if (!await _directoryExists(source)) return;
+    final srcRoot = await _resolveDirectory(source);
+    if (srcRoot == null) return;
+    try {
+      await Directory(dest).create(recursive: true);
+    } catch (e) {
+      _logger.warning('Migration053: 无法创建目标目录 $dest，跳过补合并: $e');
+      return;
+    }
 
-    await for (final entity in srcRoot.list(followLinks: false)) {
-      final name = path.basename(_stripLongPrefix(entity.path));
-      if (name == '.' || name == '..') continue;
-      final fromPath = path.join(source, name);
-      final toPath = await _resolveDestCounterpart(
-        destParent: dest,
-        legacyName: name,
-      );
+    final List<FileSystemEntity> children;
+    try {
+      children = await srcRoot.list(followLinks: false).toList();
+    } catch (e) {
+      _logger.warning('Migration053: 无法列举源目录 $source，跳过: $e');
+      return;
+    }
 
-      if (entity is Directory) {
-        if (!await Directory(_fsPath(toPath)).exists()) {
-          _logger.info('Migration053: 补入目录 $fromPath → $toPath');
-          try {
-            await Directory(_fsPath(fromPath)).rename(_fsPath(toPath));
-          } catch (_) {
-            await _copyTree(fromPath, toPath);
-          }
-        } else {
-          await _mergeMissingFrom(source: fromPath, dest: toPath);
-        }
-      } else if (entity is File) {
-        final destFile = File(_fsPath(toPath));
-        if (!await destFile.exists()) {
-          try {
-            await File(_fsPath(fromPath)).copy(_fsPath(toPath));
-          } catch (e) {
-            _logger.warning('Migration053: 补入文件失败 $fromPath: $e');
-          }
-        } else {
-          // 目标已有但明显更小：视为半成品，用源覆盖，避免 dest-wins 留下截断的 hive
-          try {
-            final srcLen = await File(_fsPath(fromPath)).length();
-            final destLen = await destFile.length();
-            if (srcLen > destLen) {
-              await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+    for (final entity in children) {
+      try {
+        final name = path.basename(_stripLongPrefix(entity.path));
+        if (name == '.' || name == '..') continue;
+        final fromPath = path.join(source, name);
+        final toPath = await _resolveDestCounterpart(
+          destParent: dest,
+          legacyName: name,
+        );
+
+        if (entity is Directory) {
+          if (!await _directoryExists(toPath)) {
+            _logger.info('Migration053: 补入目录 $fromPath → $toPath');
+            try {
+              await Directory(_fsPath(fromPath)).rename(_fsPath(toPath));
+            } catch (_) {
+              await _copyTree(fromPath, toPath);
             }
-          } catch (e) {
-            _logger.warning('Migration053: 比较/覆盖半成品失败 $fromPath: $e');
+          } else {
+            await _mergeMissingFrom(source: fromPath, dest: toPath);
+          }
+        } else if (entity is File) {
+          if (!await _fileExists(toPath)) {
+            try {
+              await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+            } catch (e) {
+              _logger.warning('Migration053: 补入文件失败 $fromPath: $e');
+            }
+          } else {
+            // 目标已有但明显更小：视为半成品，用源覆盖，避免 dest-wins 留下截断的 hive
+            try {
+              final srcLen = await File(_fsPath(fromPath)).length();
+              final destLen = await File(_fsPath(toPath)).length();
+              if (srcLen > destLen) {
+                await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+              }
+            } catch (e) {
+              _logger.warning('Migration053: 比较/覆盖半成品失败 $fromPath: $e');
+            }
           }
         }
+      } catch (e) {
+        _logger.warning(
+          'Migration053: 补合并跳过项 ${entity.path}: $e',
+        );
       }
     }
   }
@@ -362,52 +441,70 @@ class Migration053 extends Migration {
     required String dataDir,
     required String legacy,
   }) async {
-    final srcRoot = Directory(_fsPath(dataDir));
-    if (!await srcRoot.exists()) return;
-    await Directory(legacy).create(recursive: true);
+    if (!await _directoryExists(dataDir)) return;
+    final srcRoot = await _resolveDirectory(dataDir);
+    if (srcRoot == null) return;
+    try {
+      await Directory(legacy).create(recursive: true);
+    } catch (e) {
+      _logger.warning('Migration053: 无法创建 legacy 目录 $legacy，跳过救回: $e');
+      return;
+    }
 
-    await for (final entity in srcRoot.list(followLinks: false)) {
-      final name = path.basename(_stripLongPrefix(entity.path));
-      if (name == '.' || name == '..') continue;
+    final List<FileSystemEntity> children;
+    try {
+      children = await srcRoot.list(followLinks: false).toList();
+    } catch (e) {
+      _logger.warning('Migration053: 无法列举半成品目录 $dataDir，跳过救回: $e');
+      return;
+    }
 
-      final legacyName = switch (name) {
-        SupportLayout.appDirName => SupportLayout.legacyBundledAppsDirName,
-        SupportLayout.iappDirName => SupportLayout.legacyInstalledAppsDirName,
-        _ => name,
-      };
-      final fromPath = path.join(dataDir, name);
-      final toPath = path.join(legacy, legacyName);
+    for (final entity in children) {
+      try {
+        final name = path.basename(_stripLongPrefix(entity.path));
+        if (name == '.' || name == '..') continue;
 
-      if (entity is Directory) {
-        if (!await Directory(toPath).exists()) {
-          _logger.info('Migration053: 救回目录 $fromPath → $toPath');
-          try {
-            await Directory(_fsPath(fromPath)).rename(_fsPath(toPath));
-          } catch (_) {
-            final result = await _copyTree(fromPath, toPath);
-            if (result.ok) {
-              await _deleteLegacyRootBestEffort(fromPath);
-            } else {
-              _logger.severe('Migration053: 无法救回目录 $fromPath');
-            }
-          }
-        } else {
-          _logger.info('Migration053: 合并半成品目录 $fromPath → $toPath');
-          await _copyTree(fromPath, toPath);
-        }
-      } else if (entity is File) {
-        if (!await File(toPath).exists()) {
-          _logger.info('Migration053: 救回文件 $fromPath → $toPath');
-          try {
-            await File(_fsPath(fromPath)).rename(_fsPath(toPath));
-          } catch (_) {
+        final legacyName = switch (name) {
+          SupportLayout.appDirName => SupportLayout.legacyBundledAppsDirName,
+          SupportLayout.iappDirName => SupportLayout.legacyInstalledAppsDirName,
+          _ => name,
+        };
+        final fromPath = path.join(dataDir, name);
+        final toPath = path.join(legacy, legacyName);
+
+        if (entity is Directory) {
+          if (!await _directoryExists(toPath)) {
+            _logger.info('Migration053: 救回目录 $fromPath → $toPath');
             try {
-              await File(_fsPath(fromPath)).copy(_fsPath(toPath));
-            } catch (e) {
-              _logger.severe('Migration053: 无法救回文件 $fromPath: $e');
+              await Directory(_fsPath(fromPath)).rename(_fsPath(toPath));
+            } catch (_) {
+              final result = await _copyTree(fromPath, toPath);
+              if (result.ok) {
+                await _deleteLegacyRootBestEffort(fromPath);
+              } else {
+                _logger.warning('Migration053: 无法救回目录 $fromPath，跳过');
+              }
+            }
+          } else {
+            _logger.info('Migration053: 合并半成品目录 $fromPath → $toPath');
+            await _copyTree(fromPath, toPath);
+          }
+        } else if (entity is File) {
+          if (!await _fileExists(toPath)) {
+            _logger.info('Migration053: 救回文件 $fromPath → $toPath');
+            try {
+              await File(_fsPath(fromPath)).rename(_fsPath(toPath));
+            } catch (_) {
+              try {
+                await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+              } catch (e) {
+                _logger.warning('Migration053: 无法救回文件 $fromPath，跳过: $e');
+              }
             }
           }
         }
+      } catch (e) {
+        _logger.warning('Migration053: 救回跳过项 ${entity.path}: $e');
       }
     }
   }
@@ -442,6 +539,7 @@ class Migration053 extends Migration {
     // 上次可能已把部分顶层目录 rename 进 staging，先救回再重建
     await _rescuePartialImportToLegacy(dataDir: stagingPath, legacy: legacy);
     await _deleteIfExists(Directory(stagingPath));
+    await _ensureDirectoryPath(dataDir);
     await _deleteIfExists(Directory(dataDir));
 
     var hadPartialSkip = false;
@@ -455,9 +553,10 @@ class Migration053 extends Migration {
       _logger.warning(
         'Migration053: 无法搬到 staging，仍以新根继续: $stagingPath',
       );
+      await _ensureDirectoryPath(dataDir);
       await Directory(dataDir).create(recursive: true);
       await _mergeMissingFrom(source: legacy, dest: dataDir);
-      if (await Directory(stagingPath).exists()) {
+      if (await _directoryExists(stagingPath)) {
         await _mergeMissingFrom(source: stagingPath, dest: dataDir);
         await _deleteIfExists(Directory(stagingPath));
       }
@@ -465,7 +564,7 @@ class Migration053 extends Migration {
     } else {
       hadPartialSkip = coreResult.partialSkip;
 
-      final coreStaged = await Directory(stagingPath).exists() &&
+      final coreStaged = await _directoryExists(stagingPath) &&
           !await _isDirectoryEmpty(stagingPath);
       if (coreStaged) {
         if (!await _tryRenameDirectory(
@@ -486,6 +585,7 @@ class Migration053 extends Migration {
           await _deleteIfExists(Directory(stagingPath));
         }
       } else {
+        await _ensureDirectoryPath(dataDir);
         await Directory(dataDir).create(recursive: true);
         await _deleteIfExists(Directory(stagingPath));
       }
@@ -520,69 +620,79 @@ class Migration053 extends Migration {
     required String dest,
     required bool sandboxContainers,
   }) async {
-    await Directory(_fsPath(dest)).create(recursive: true);
+    try {
+      await Directory(_fsPath(dest)).create(recursive: true);
+    } catch (e) {
+      _logger.warning('Migration053: 无法创建目标 $dest，跳过顶层搬迁: $e');
+      return (ok: false, partialSkip: true);
+    }
     var anyOk = false;
     var partialSkip = false;
     var hadMatch = false;
 
     final children = await _listDirectChildren(legacy);
     for (final entity in children) {
-      final name = path.basename(_stripLongPrefix(entity.path));
-      if (name == '.' || name == '..') continue;
-      if (_isSandboxAppContainerName(name) != sandboxContainers) continue;
-      hadMatch = true;
+      try {
+        final name = path.basename(_stripLongPrefix(entity.path));
+        if (name == '.' || name == '..') continue;
+        if (_isSandboxAppContainerName(name) != sandboxContainers) continue;
+        hadMatch = true;
 
-      final fromPath = path.join(legacy, name);
-      final toPath = await _resolveDestCounterpart(
-        destParent: dest,
-        legacyName: name,
-      );
+        final fromPath = path.join(legacy, name);
+        final toPath = await _resolveDestCounterpart(
+          destParent: dest,
+          legacyName: name,
+        );
 
-      if (entity is Directory) {
-        final destExists = await Directory(_fsPath(toPath)).exists();
-        if (!destExists &&
-            await _tryRenameDirectory(fromPath, toPath, label: '顶层 $name')) {
-          anyOk = true;
-          continue;
-        }
-        if (sandboxContainers) {
-          _logger.info(
-            destExists
-                ? 'Migration053: 目标已有 $toPath，按应用 rename/copy'
-                : 'Migration053: 顶层 $name rename 失败，按应用 rename/copy',
-          );
-          final moved = await _moveSandboxAppsRenameOrCopy(
-            legacyContainer: fromPath,
-            destContainer: toPath,
-          );
-          if (moved.ok) {
+        if (entity is Directory) {
+          final destExists = await _directoryExists(toPath);
+          if (!destExists &&
+              await _tryRenameDirectory(fromPath, toPath, label: '顶层 $name')) {
             anyOk = true;
+            continue;
           }
-          partialSkip = partialSkip || moved.partialSkip || !moved.ok;
-          continue;
-        }
-        _logger.info('Migration053: 顶层 $name rename 失败，改为复制该子树');
-        final copied = await _copyTree(fromPath, toPath);
-        if (copied.ok) {
-          anyOk = true;
-          partialSkip = partialSkip || copied.partialSkip;
-        } else {
-          partialSkip = true;
-          _logger.warning('Migration053: 顶层目录复制失败，保留原路径: $fromPath');
-        }
-      } else if (entity is File) {
-        try {
-          await File(_fsPath(fromPath)).rename(_fsPath(toPath));
-          anyOk = true;
-        } catch (_) {
-          try {
-            await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+          if (sandboxContainers) {
+            _logger.info(
+              destExists
+                  ? 'Migration053: 目标已有 $toPath，按应用 rename/copy'
+                  : 'Migration053: 顶层 $name rename 失败，按应用 rename/copy',
+            );
+            final moved = await _moveSandboxAppsRenameOrCopy(
+              legacyContainer: fromPath,
+              destContainer: toPath,
+            );
+            if (moved.ok) {
+              anyOk = true;
+            }
+            partialSkip = partialSkip || moved.partialSkip || !moved.ok;
+            continue;
+          }
+          _logger.info('Migration053: 顶层 $name rename 失败，改为复制该子树');
+          final copied = await _copyTree(fromPath, toPath);
+          if (copied.ok) {
             anyOk = true;
-          } catch (e) {
+            partialSkip = partialSkip || copied.partialSkip;
+          } else {
             partialSkip = true;
-            _logger.warning('Migration053: 顶层文件跳过 $fromPath: $e');
+            _logger.warning('Migration053: 顶层目录复制失败，保留原路径: $fromPath');
+          }
+        } else if (entity is File) {
+          try {
+            await File(_fsPath(fromPath)).rename(_fsPath(toPath));
+            anyOk = true;
+          } catch (_) {
+            try {
+              await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+              anyOk = true;
+            } catch (e) {
+              partialSkip = true;
+              _logger.warning('Migration053: 顶层文件跳过 $fromPath: $e');
+            }
           }
         }
+      } catch (e) {
+        partialSkip = true;
+        _logger.warning('Migration053: 顶层项跳过 ${entity.path}: $e');
       }
     }
 
@@ -590,7 +700,7 @@ class Migration053 extends Migration {
       return (ok: true, partialSkip: false);
     }
     final staged =
-        await Directory(dest).exists() && !await _isDirectoryEmpty(dest);
+        await _directoryExists(dest) && !await _isDirectoryEmpty(dest);
     return (ok: anyOk && staged, partialSkip: partialSkip);
   }
 
@@ -599,46 +709,58 @@ class Migration053 extends Migration {
     required String legacyContainer,
     required String destContainer,
   }) async {
-    await Directory(_fsPath(destContainer)).create(recursive: true);
+    try {
+      await Directory(_fsPath(destContainer)).create(recursive: true);
+    } catch (e) {
+      _logger.warning(
+        'Migration053: 无法创建沙盒目标 $destContainer，跳过: $e',
+      );
+      return (ok: false, partialSkip: true);
+    }
     var anyOk = false;
     var partialSkip = false;
     var hadMatch = false;
 
     final children = await _listDirectChildren(legacyContainer);
     for (final entity in children) {
-      final name = path.basename(_stripLongPrefix(entity.path));
-      if (name == '.' || name == '..') continue;
-      hadMatch = true;
-      final fromPath = path.join(legacyContainer, name);
-      final toPath = path.join(destContainer, name);
+      try {
+        final name = path.basename(_stripLongPrefix(entity.path));
+        if (name == '.' || name == '..') continue;
+        hadMatch = true;
+        final fromPath = path.join(legacyContainer, name);
+        final toPath = path.join(destContainer, name);
 
-      if (entity is Directory) {
-        if (await _tryRenameDirectory(fromPath, toPath, label: '应用 $name')) {
-          anyOk = true;
-          continue;
-        }
-        _logger.info('Migration053: 应用 $name rename 失败，改为复制');
-        final copied = await _copyTree(fromPath, toPath);
-        if (copied.ok) {
-          anyOk = true;
-          partialSkip = partialSkip || copied.partialSkip;
-        } else {
-          partialSkip = true;
-          _logger.warning('Migration053: 应用复制失败，保留原路径: $fromPath');
-        }
-      } else if (entity is File) {
-        try {
-          await File(_fsPath(fromPath)).rename(_fsPath(toPath));
-          anyOk = true;
-        } catch (_) {
-          try {
-            await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+        if (entity is Directory) {
+          if (await _tryRenameDirectory(fromPath, toPath, label: '应用 $name')) {
             anyOk = true;
-          } catch (e) {
+            continue;
+          }
+          _logger.info('Migration053: 应用 $name rename 失败，改为复制');
+          final copied = await _copyTree(fromPath, toPath);
+          if (copied.ok) {
+            anyOk = true;
+            partialSkip = partialSkip || copied.partialSkip;
+          } else {
             partialSkip = true;
-            _logger.warning('Migration053: 应用目录文件跳过 $fromPath: $e');
+            _logger.warning('Migration053: 应用复制失败，保留原路径: $fromPath');
+          }
+        } else if (entity is File) {
+          try {
+            await File(_fsPath(fromPath)).rename(_fsPath(toPath));
+            anyOk = true;
+          } catch (_) {
+            try {
+              await File(_fsPath(fromPath)).copy(_fsPath(toPath));
+              anyOk = true;
+            } catch (e) {
+              partialSkip = true;
+              _logger.warning('Migration053: 应用目录文件跳过 $fromPath: $e');
+            }
           }
         }
+      } catch (e) {
+        partialSkip = true;
+        _logger.warning('Migration053: 沙盒项跳过 ${entity.path}: $e');
       }
     }
 
@@ -652,8 +774,9 @@ class Migration053 extends Migration {
   }
 
   static Future<List<FileSystemEntity>> _listDirectChildren(String dirPath) async {
-    final dir = Directory(_fsPath(dirPath));
-    if (!await dir.exists()) return const [];
+    if (!await _directoryExists(dirPath)) return const [];
+    final dir = await _resolveDirectory(dirPath);
+    if (dir == null) return const [];
     try {
       return await dir.list(followLinks: false).toList();
     } catch (e) {
@@ -684,7 +807,7 @@ class Migration053 extends Migration {
     try {
       await Directory(dest).create(recursive: true);
       final result = await Process.run('cp', ['-acR', '$src/.', dest]);
-      if (result.exitCode == 0 && await Directory(dest).exists()) {
+      if (result.exitCode == 0 && await _directoryExists(dest)) {
         _logger.info('Migration053: cp -c clone $src → $dest');
         // clone 成功也不保证每个文件都到了（占用文件可能被跳过），走 prune 而不是整棵删源
         return (ok: true, partialSkip: true);
@@ -712,8 +835,7 @@ class Migration053 extends Migration {
     required String legacy,
     required String dest,
   }) async {
-    final legacyRoot = Directory(_fsPath(legacy));
-    if (!await legacyRoot.exists()) return;
+    if (!await _directoryExists(legacy)) return;
 
     final failedSandboxApps = <String>{};
     await _pruneLegacyKeepingUncopiedRecursive(
@@ -749,8 +871,7 @@ class Migration053 extends Migration {
     required String legacyName,
   }) async {
     final sameName = path.join(destParent, legacyName);
-    if (await Directory(_fsPath(sameName)).exists() ||
-        await File(_fsPath(sameName)).exists()) {
+    if (await _directoryExists(sameName) || await _fileExists(sameName)) {
       return sameName;
     }
     final renamed = switch (legacyName) {
@@ -762,8 +883,7 @@ class Migration053 extends Migration {
     };
     if (renamed != null) {
       final mapped = path.join(destParent, renamed);
-      if (await Directory(_fsPath(mapped)).exists() ||
-          await File(_fsPath(mapped)).exists()) {
+      if (await _directoryExists(mapped) || await _fileExists(mapped)) {
         return mapped;
       }
     }
@@ -776,8 +896,9 @@ class Migration053 extends Migration {
     required String destRoot,
     required Set<String> failedSandboxApps,
   }) async {
-    final source = Directory(_fsPath(legacyDir));
-    if (!await source.exists()) return;
+    if (!await _directoryExists(legacyDir)) return;
+    final source = await _resolveDirectory(legacyDir);
+    if (source == null) return;
 
     final entities = <FileSystemEntity>[];
     try {
@@ -820,7 +941,7 @@ class Migration053 extends Migration {
           }
           continue;
         }
-        if (await Directory(_fsPath(destChild)).exists()) {
+        if (await _directoryExists(destChild)) {
           await _pruneLegacyKeepingUncopiedRecursive(
             legacyDir: legacyChild,
             destDir: destChild,
@@ -864,8 +985,8 @@ class Migration053 extends Migration {
       ),
     ];
     for (final jsonPath in candidates) {
+      if (!await _fileExists(jsonPath)) continue;
       final file = File(_fsPath(jsonPath));
-      if (!await file.exists()) continue;
       try {
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is! Map<String, dynamic>) continue;
@@ -914,9 +1035,10 @@ class Migration053 extends Migration {
 
   /// [srcDir] 中每个文件都已出现在 [destDir] 且大小一致
   static Future<bool> _treeFullyCopied(String srcDir, String destDir) async {
-    final source = Directory(_fsPath(srcDir));
-    if (!await source.exists()) return true;
-    if (!await Directory(_fsPath(destDir)).exists()) return false;
+    if (!await _directoryExists(srcDir)) return true;
+    if (!await _directoryExists(destDir)) return false;
+    final source = await _resolveDirectory(srcDir);
+    if (source == null) return true;
 
     try {
       await for (final entity in source.list(
@@ -949,8 +1071,8 @@ class Migration053 extends Migration {
     required String sourcePath,
     required String destPath,
   }) async {
+    if (!await _fileExists(destPath)) return false;
     final dest = File(_fsPath(destPath));
-    if (!await dest.exists()) return false;
     try {
       final srcLen = await File(_fsPath(sourcePath)).length();
       final destLen = await dest.length();
@@ -965,14 +1087,21 @@ class Migration053 extends Migration {
     String to, {
     required String label,
   }) async {
-    try {
-      await Directory(_fsPath(from)).rename(_fsPath(to));
-      _logger.info('Migration053: $label rename 成功 $from → $to');
-      return true;
-    } catch (e) {
-      _logger.warning('Migration053: $label rename 失败: $e');
-      return false;
+    Object? lastError;
+    final attempts = Platform.isWindows
+        ? <(String, String)>[(from, to), (_fsPath(from), _fsPath(to))]
+        : <(String, String)>[(from, to)];
+    for (final (src, dst) in attempts) {
+      try {
+        await Directory(src).rename(dst);
+        _logger.info('Migration053: $label rename 成功 $from → $to');
+        return true;
+      } catch (e) {
+        lastError = e;
+      }
     }
+    _logger.warning('Migration053: $label rename 失败: $lastError');
+    return false;
   }
 
   /// Windows：先复制再尽力删源。源删除失败视为垃圾残留，不让迁移失败。
@@ -1046,7 +1175,7 @@ class Migration053 extends Migration {
           'Migration053: robocopy /MOVE 有跳过文件，保留源目录: $src',
         );
       }
-      final exists = await Directory(dest).exists();
+      final exists = await _directoryExists(dest);
       return (ok: exists, partialSkip: partialSkip);
     } catch (e) {
       _logger.warning('Migration053: robocopy 执行失败: $e');
@@ -1063,11 +1192,11 @@ class Migration053 extends Migration {
         Directory(_fsPath(src)),
         Directory(_fsPath(dest)),
       );
-      final exists = await Directory(dest).exists();
+      final exists = await _directoryExists(dest);
       return (ok: exists, partialSkip: skipped);
     } catch (e) {
       _logger.warning('Migration053: Dart 复制失败: $e');
-      final exists = await Directory(dest).exists() ||
+      final exists = await _directoryExists(dest) ||
           await SupportLayout.hasMeaningfulData(dest);
       return (ok: exists, partialSkip: true);
     }
@@ -1088,9 +1217,16 @@ class Migration053 extends Migration {
   }
 
   static Future<bool> _isDirectoryEmpty(String dirPath) async {
-    final dir = Directory(dirPath);
-    if (!await dir.exists()) return true;
-    await for (final _ in dir.list(followLinks: false)) {
+    if (!await _directoryExists(dirPath)) return true;
+    final dir = await _resolveDirectory(dirPath);
+    if (dir == null) return true;
+    try {
+      await for (final _ in dir.list(followLinks: false)) {
+        return false;
+      }
+    } catch (e) {
+      _logger.warning('Migration053: 无法判断目录是否为空 $dirPath: $e');
+      // 无法列举时保守视为非空，避免误删
       return false;
     }
     return true;
@@ -1104,6 +1240,19 @@ class Migration053 extends Migration {
     } catch (e) {
       _logger.warning(
         'Migration053: 删除失败，保留为垃圾文件，不影响迁移: ${entity.path} ($e)',
+      );
+    }
+  }
+
+  /// 数据根路径若被同名文件占用，先移除以便创建目录
+  static Future<void> _ensureDirectoryPath(String dirPath) async {
+    try {
+      if (await File(dirPath).exists()) {
+        await File(dirPath).delete();
+      }
+    } catch (e) {
+      _logger.warning(
+        'Migration053: 无法移除占用目录路径的文件: $dirPath ($e)',
       );
     }
   }
@@ -1129,9 +1278,42 @@ class Migration053 extends Migration {
     return p;
   }
 
+  /// Windows 长路径下 [Directory.exists] / [File.exists] 可能抛错而非返回 false
+  static Iterable<String> _pathCandidates(String p) sync* {
+    yield p;
+    if (Platform.isWindows) {
+      final long = _fsPath(p);
+      if (long != p) yield long;
+    }
+  }
+
+  static Future<bool> _directoryExists(String p) async {
+    return await _resolveDirectory(p) != null;
+  }
+
+  static Future<Directory?> _resolveDirectory(String p) async {
+    for (final candidate in _pathCandidates(p)) {
+      try {
+        final dir = Directory(candidate);
+        if (await dir.exists()) return dir;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static Future<bool> _fileExists(String p) async {
+    for (final candidate in _pathCandidates(p)) {
+      try {
+        if (await File(candidate).exists()) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
   static Future<void> _deleteLegacyRootBestEffort(String legacyDir) async {
-    final source = Directory(_fsPath(legacyDir));
-    if (!await source.exists()) return;
+    if (!await _directoryExists(legacyDir)) return;
+    final source = await _resolveDirectory(legacyDir);
+    if (source == null) return;
     try {
       await source.delete(recursive: true);
       _logger.info('已删除 legacy 目录: $legacyDir');
@@ -1159,8 +1341,9 @@ class Migration053 extends Migration {
 
   /// 只拷目标尚不存在的文件，不覆盖（避免冲掉已打开的当天日志）
   static Future<void> _copyMissingTree(String source, String dest) async {
-    final srcRoot = Directory(_fsPath(source));
-    if (!await srcRoot.exists()) return;
+    if (!await _directoryExists(source)) return;
+    final srcRoot = await _resolveDirectory(source);
+    if (srcRoot == null) return;
     await Directory(_fsPath(dest)).create(recursive: true);
 
     try {
@@ -1172,7 +1355,7 @@ class Migration053 extends Migration {
         if (entity is Directory) {
           await _copyMissingTree(fromPath, toPath);
         } else if (entity is File) {
-          if (await File(_fsPath(toPath)).exists()) continue;
+          if (await _fileExists(toPath)) continue;
           try {
             await File(_fsPath(fromPath)).copy(_fsPath(toPath));
           } catch (e) {
@@ -1247,15 +1430,23 @@ class Migration053 extends Migration {
   }
 
   Future<void> _renameDirIfNeeded(String fromPath, String toPath) async {
-    final from = Directory(fromPath);
-    if (!await from.exists()) return;
+    if (!await _directoryExists(fromPath)) return;
+    final from = await _resolveDirectory(fromPath);
+    if (from == null) return;
 
-    final to = Directory(toPath);
-    if (await to.exists()) {
+    if (await _directoryExists(toPath)) {
       var hasChild = false;
-      await for (final _ in to.list(followLinks: false)) {
+      try {
+        final to = await _resolveDirectory(toPath);
+        if (to != null) {
+          await for (final _ in to.list(followLinks: false)) {
+            hasChild = true;
+            break;
+          }
+        }
+      } catch (e) {
+        _logger.warning('Migration053: 无法列举就地改名目标 $toPath: $e');
         hasChild = true;
-        break;
       }
       if (hasChild) {
         _logger.warning('Migration053: 就地改名目标非空，合并进目标而不覆盖: $toPath');
@@ -1263,7 +1454,7 @@ class Migration053 extends Migration {
         await _deleteIfExists(from);
         return;
       }
-      await _deleteIfExists(to);
+      await _deleteIfExists(Directory(toPath));
     }
 
     try {
@@ -1271,16 +1462,22 @@ class Migration053 extends Migration {
       _logger.info('就地改名: $fromPath → $toPath');
     } catch (e) {
       _logger.warning('就地 rename 失败，改为复制: $e');
-      if (Platform.isWindows) {
-        final moved = await _windowsRobocopyMove(fromPath, toPath);
-        if (moved.ok) return;
-      }
-      await _copyDirectoryRecursive(from, to);
       try {
-        await from.delete(recursive: true);
-      } catch (delErr) {
+        if (Platform.isWindows) {
+          final moved = await _windowsRobocopyMove(fromPath, toPath);
+          if (moved.ok) return;
+        }
+        await _copyDirectoryRecursive(from, Directory(toPath));
+        try {
+          await from.delete(recursive: true);
+        } catch (delErr) {
+          _logger.warning(
+            'Migration053: 源目录删除失败，保留为垃圾目录，不影响迁移: $delErr',
+          );
+        }
+      } catch (copyErr) {
         _logger.warning(
-          'Migration053: 源目录删除失败，保留为垃圾目录，不影响迁移: $delErr',
+          'Migration053: 就地改名复制失败，跳过: $fromPath → $toPath ($copyErr)',
         );
       }
     }
@@ -1290,7 +1487,7 @@ class Migration053 extends Migration {
     final legacies = await _collectLegacyPrefixes(dataDir);
 
     final appsJson = File(path.join(SupportLayout.iappDir(dataDir), 'apps.json'));
-    if (await appsJson.exists()) {
+    if (await _fileExists(appsJson.path)) {
       await _rewriteJsonFile(appsJson, dataDir, legacies);
     }
 
@@ -1298,7 +1495,7 @@ class Migration053 extends Migration {
     final legacyAppsJson = File(
       path.join(dataDir, SupportLayout.legacyInstalledAppsDirName, 'apps.json'),
     );
-    if (await legacyAppsJson.exists()) {
+    if (await _fileExists(legacyAppsJson.path)) {
       await _rewriteJsonFile(legacyAppsJson, dataDir, legacies);
     }
 
@@ -1308,19 +1505,26 @@ class Migration053 extends Migration {
       SupportLayout.legacyBundledAppsDirName,
       SupportLayout.legacyInstalledAppsDirName,
     ]) {
-      final root = Directory(path.join(dataDir, rootName));
-      if (!await root.exists()) continue;
-      await for (final entity in root.list(recursive: true, followLinks: false)) {
-        if (entity is! File) continue;
-        if (path.basename(entity.path) != 'app.json') continue;
-        await _rewriteJsonFile(entity, dataDir, legacies);
+      final rootPath = path.join(dataDir, rootName);
+      if (!await _directoryExists(rootPath)) continue;
+      final root = await _resolveDirectory(rootPath);
+      if (root == null) continue;
+      try {
+        await for (final entity
+            in root.list(recursive: true, followLinks: false)) {
+          if (entity is! File) continue;
+          if (path.basename(entity.path) != 'app.json') continue;
+          await _rewriteJsonFile(entity, dataDir, legacies);
+        }
+      } catch (e) {
+        _logger.warning('Migration053: 扫描 app.json 跳过 $rootPath: $e');
       }
     }
 
     final downloadStates = File(
       path.join(dataDir, 'models', '.download_states.json'),
     );
-    if (await downloadStates.exists()) {
+    if (await _fileExists(downloadStates.path)) {
       await _rewriteJsonFile(downloadStates, dataDir, legacies);
     }
   }
