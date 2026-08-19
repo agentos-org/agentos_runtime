@@ -82,6 +82,9 @@ class GatewayHost {
   /// AuthKit service reference (available after start)
   AuthKitService? _authKitService;
 
+  /// App authorization delivery bridge (available after start)
+  AuthKitBridge? _authKitBridge;
+
   /// 服务定位器
   late final RuntimeServiceLocator _serviceLocator;
   late final Future<KernelBootstrapResult> _bootstrapFuture;
@@ -130,12 +133,14 @@ class GatewayHost {
   /// 服务状态流
   Stream<GatewayServerStatus> get statusStream => _statusController.stream;
 
-  /// AuthKit authorization request stream (available after start)
-  Stream<AuthRequest>? get authRequestStream =>
-      _authKitService?.authRequestStream;
-
-  /// AuthKit service (available after start)
+  /// AuthKit session service (available after start)
   AuthKitService? get authKitService => _authKitService;
+
+  /// AuthKit 授权投递桥（Gateway 启动后可用）。
+  ///
+  /// 宿主需在 UI 就绪后调用 [AuthKitBridge.registerHandler]，
+  /// 否则 SDK 投递会得到 `desktop_not_ready`。
+  AuthKitBridge? get authKitBridge => _authKitBridge;
 
   /// Kernel 数据存储根目录（绝对路径）
   String? _dataPath;
@@ -239,6 +244,9 @@ class GatewayHost {
         onAuthKitReady: (service) {
           _authKitService = service;
         },
+        onAuthKitBridgeReady: (bridge) {
+          _authKitBridge = bridge;
+        },
       );
 
       // 启动服务器
@@ -326,6 +334,10 @@ class GatewayHost {
       await _server!.close(force: true);
       _server = null;
     }
+
+    // Gateway 每次 start 会新建 bridge，宿主需在重启后重新注册处理器
+    _authKitBridge?.unregisterHandler();
+    _authKitBridge = null;
 
     _bootstrapResult = null;
     _isRunning = false;
