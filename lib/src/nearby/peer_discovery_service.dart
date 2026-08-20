@@ -19,6 +19,8 @@ class PeerDiscoveryService {
   static const String _multicastAddress = '224.0.0.167';
   static const Duration _announceInterval = Duration(seconds: 5);
   static const Duration _peerTimeout = Duration(seconds: 15);
+  static const Duration _watchdogTimeout = Duration(seconds: 30);
+  static const int _maxRebindAttempts = 3;
 
   final String deviceFingerprint;
   String _deviceDisplayName;
@@ -31,7 +33,11 @@ class PeerDiscoveryService {
   RawDatagramSocket? _socket;
   Timer? _announceTimer;
   Timer? _cleanupTimer;
+  Timer? _watchdogTimer;
   bool _running = false;
+  DateTime _lastReceivedAt = DateTime.now();
+  int _rebindAttempts = 0;
+  bool _rebinding = false;
 
   PeerDiscoveryService({
     required this.deviceFingerprint,
@@ -89,31 +95,106 @@ class PeerDiscoveryService {
   Future<void> start() async {
     if (_running) return;
     _running = true;
+    _rebindAttempts = 0;
 
     try {
-      _socket = await RawDatagramSocket.bind(
-        InternetAddress.anyIPv4,
-        multicastPort,
-        reuseAddress: true,
-        reusePort: !Platform.isWindows,
-      );
-
-      _socket!.joinMulticast(InternetAddress(_multicastAddress));
-      _socket!.broadcastEnabled = true;
-
-      _socket!.listen(_handleDatagram);
-
-      _announceTimer = Timer.periodic(_announceInterval, (_) => _announce());
-      _cleanupTimer = Timer.periodic(
-        const Duration(seconds: 5),
-        (_) => _cleanupStalePeers(),
-      );
-
-      _announce();
-      _logger.info('PeerDiscoveryService started on port $multicastPort');
+      await _bindSocket();
     } catch (e) {
       _logger.severe('PeerDiscoveryService failed to start: $e');
       _running = false;
+      rethrow;
+    }
+
+    _announceTimer = Timer.periodic(_announceInterval, (_) => _announce());
+    _cleanupTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _cleanupStalePeers(),
+    );
+    _watchdogTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _checkWatchdog(),
+    );
+
+    _announce();
+    _logger.info('PeerDiscoveryService started on port $multicastPort');
+  }
+
+  Future<void> _bindSocket() async {
+    _socket?.close();
+    _socket = await RawDatagramSocket.bind(
+      InternetAddress.anyIPv4,
+      multicastPort,
+      reuseAddress: true,
+      reusePort: !Platform.isWindows,
+    );
+
+    _socket!.joinMulticast(InternetAddress(_multicastAddress));
+    _socket!.broadcastEnabled = true;
+    _lastReceivedAt = DateTime.now();
+
+    _socket!.listen(
+      _handleDatagram,
+      onError: (e) {
+        _logger.warning('Socket stream error: $e');
+        _scheduleRebind();
+      },
+      onDone: () {
+        _logger.warning('Socket stream closed unexpectedly');
+        _scheduleRebind();
+      },
+    );
+  }
+
+  void _scheduleRebind() {
+    if (!_running || _rebinding) return;
+    _rebinding = true;
+    final delay = Duration(seconds: 2 * (_rebindAttempts + 1));
+    _logger.info('Scheduling socket rebind in ${delay.inSeconds}s (attempt ${_rebindAttempts + 1})');
+    Future.delayed(delay, () async {
+      if (!_running) {
+        _rebinding = false;
+        return;
+      }
+      await _rebindSocket();
+      _rebinding = false;
+    });
+  }
+
+  Future<void> _rebindSocket() async {
+    if (!_running) return;
+    _rebindAttempts++;
+    if (_rebindAttempts > _maxRebindAttempts) {
+      _logger.severe(
+        'Max rebind attempts ($_maxRebindAttempts) reached, '
+        'will retry on next watchdog cycle',
+      );
+      _rebindAttempts = 0;
+      return;
+    }
+
+    _logger.info('Rebinding multicast socket (attempt $_rebindAttempts)');
+    try {
+      _socket?.close();
+      _socket = null;
+      await _bindSocket();
+      _rebindAttempts = 0;
+      _announce();
+      _logger.info('Socket rebind successful');
+    } catch (e) {
+      _logger.warning('Socket rebind failed: $e');
+      _scheduleRebind();
+    }
+  }
+
+  void _checkWatchdog() {
+    if (!_running || _rebinding) return;
+    final elapsed = DateTime.now().difference(_lastReceivedAt);
+    if (elapsed > _watchdogTimeout) {
+      _logger.warning(
+        'Watchdog: no packets received for ${elapsed.inSeconds}s, triggering rebind',
+      );
+      _rebindAttempts = 0;
+      _rebindSocket();
     }
   }
 
@@ -121,8 +202,14 @@ class PeerDiscoveryService {
     _running = false;
     _announceTimer?.cancel();
     _cleanupTimer?.cancel();
+    _watchdogTimer?.cancel();
+    _announceTimer = null;
+    _cleanupTimer = null;
+    _watchdogTimer = null;
     _socket?.close();
     _socket = null;
+    _rebindAttempts = 0;
+    _rebinding = false;
 
     for (final peer in _peers.values.toList()) {
       _peerEventController.add(PeerDeviceEvent(
@@ -164,17 +251,24 @@ class PeerDiscoveryService {
     });
 
     final data = utf8.encode(message);
-    _socket!.send(
-      data,
-      InternetAddress(_multicastAddress),
-      multicastPort,
-    );
+    try {
+      _socket!.send(
+        data,
+        InternetAddress(_multicastAddress),
+        multicastPort,
+      );
+    } catch (e) {
+      _logger.warning('Failed to send announce packet: $e');
+      _scheduleRebind();
+    }
   }
 
   void _handleDatagram(RawSocketEvent event) {
     if (event != RawSocketEvent.read) return;
     final datagram = _socket?.receive();
     if (datagram == null) return;
+    _lastReceivedAt = DateTime.now();
+    _rebindAttempts = 0;
 
     try {
       final raw = utf8.decode(datagram.data);

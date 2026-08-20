@@ -119,20 +119,29 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       _deviceFingerprint = _tlsCertManager!.fingerprint;
     }
 
-    _peerDiscoveryService ??= PeerDiscoveryService(
-      deviceFingerprint: _deviceFingerprint,
-      deviceDisplayName: _deviceDisplayName,
-      userProfile: _userProfile,
-    );
-    _peerDiscoveryService!.start();
+    try {
+      _peerDiscoveryService?.dispose();
+      _peerDiscoveryService = PeerDiscoveryService(
+        deviceFingerprint: _deviceFingerprint,
+        deviceDisplayName: _deviceDisplayName,
+        userProfile: _userProfile,
+      );
+      await _peerDiscoveryService!.start();
 
-    final saveDir = _saveDirectory ?? _defaultDownloadsDir;
-    _fileTransferService ??= FileTransferService(
-      peerDiscoveryService: _peerDiscoveryService!,
-      certManager: _tlsCertManager!,
-      saveBaseDir: saveDir,
-    );
-    await _fileTransferService!.start();
+      final saveDir = _saveDirectory ?? _defaultDownloadsDir;
+      _fileTransferService?.stop();
+      _fileTransferService = FileTransferService(
+        peerDiscoveryService: _peerDiscoveryService!,
+        certManager: _tlsCertManager!,
+        saveBaseDir: saveDir,
+      );
+      await _fileTransferService!.start();
+    } catch (e) {
+      _logger.warning('Failed to start nearby services: $e');
+      _peerDiscoveryService?.dispose();
+      _peerDiscoveryService = null;
+      _fileTransferService = null;
+    }
   }
 
   static String get _defaultDownloadsDir {
@@ -143,8 +152,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   }
 
   void _stopNearbyServices() {
-    _peerDiscoveryService?.stop();
+    _peerDiscoveryService?.dispose();
+    _peerDiscoveryService = null;
     _fileTransferService?.stop();
+    _fileTransferService = null;
   }
 
   @override
