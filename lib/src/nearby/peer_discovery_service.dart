@@ -12,6 +12,12 @@ import 'package:logging/logging.dart';
 ///
 /// Supports per-app registration: registered apps are included in the
 /// multicast announcement so that peers can display each app on each device.
+///
+/// Employs a multi-layered health mechanism to survive OS-level multicast
+/// state corruption caused by sleep/wake, DHCP renewal, or interface changes:
+///   1. Periodic multicast group re-join (every 5 min)
+///   2. Network interface change detection (every 2 min)
+///   3. Self-packet loopback watchdog (60 s timeout)
 class PeerDiscoveryService {
   static final Logger _logger = Logger('PeerDiscoveryService');
 
@@ -19,8 +25,9 @@ class PeerDiscoveryService {
   static const String _multicastAddress = '224.0.0.167';
   static const Duration _announceInterval = Duration(seconds: 5);
   static const Duration _peerTimeout = Duration(seconds: 15);
-  static const Duration _watchdogTimeout = Duration(seconds: 30);
-  static const int _maxRebindAttempts = 3;
+  static const Duration _multicastRefreshInterval = Duration(minutes: 5);
+  static const Duration _interfaceCheckInterval = Duration(minutes: 2);
+  static const Duration _watchdogTimeout = Duration(seconds: 60);
 
   final String deviceFingerprint;
   String _deviceDisplayName;
@@ -33,11 +40,13 @@ class PeerDiscoveryService {
   RawDatagramSocket? _socket;
   Timer? _announceTimer;
   Timer? _cleanupTimer;
+  Timer? _multicastRefreshTimer;
+  Timer? _interfaceCheckTimer;
   Timer? _watchdogTimer;
   bool _running = false;
+  bool _refreshing = false;
   DateTime _lastReceivedAt = DateTime.now();
-  int _rebindAttempts = 0;
-  bool _rebinding = false;
+  List<String> _knownInterfaceAddresses = [];
 
   PeerDiscoveryService({
     required this.deviceFingerprint,
@@ -95,7 +104,6 @@ class PeerDiscoveryService {
   Future<void> start() async {
     if (_running) return;
     _running = true;
-    _rebindAttempts = 0;
 
     try {
       await _bindSocket();
@@ -110,11 +118,20 @@ class PeerDiscoveryService {
       const Duration(seconds: 5),
       (_) => _cleanupStalePeers(),
     );
+    _multicastRefreshTimer = Timer.periodic(
+      _multicastRefreshInterval,
+      (_) => _refreshMulticastMembership(),
+    );
+    _interfaceCheckTimer = Timer.periodic(
+      _interfaceCheckInterval,
+      (_) => _checkInterfaceChanges(),
+    );
     _watchdogTimer = Timer.periodic(
-      const Duration(seconds: 10),
+      const Duration(seconds: 15),
       (_) => _checkWatchdog(),
     );
 
+    await _snapshotInterfaces();
     _announce();
     _logger.info('PeerDiscoveryService started on port $multicastPort');
   }
@@ -136,65 +153,101 @@ class PeerDiscoveryService {
       _handleDatagram,
       onError: (e) {
         _logger.warning('Socket stream error: $e');
-        _scheduleRebind();
+        _refreshSocket();
       },
       onDone: () {
         _logger.warning('Socket stream closed unexpectedly');
-        _scheduleRebind();
+        _refreshSocket();
       },
     );
   }
 
-  void _scheduleRebind() {
-    if (!_running || _rebinding) return;
-    _rebinding = true;
-    final delay = Duration(seconds: 2 * (_rebindAttempts + 1));
-    _logger.info('Scheduling socket rebind in ${delay.inSeconds}s (attempt ${_rebindAttempts + 1})');
-    Future.delayed(delay, () async {
-      if (!_running) {
-        _rebinding = false;
-        return;
-      }
-      await _rebindSocket();
-      _rebinding = false;
-    });
-  }
-
-  Future<void> _rebindSocket() async {
-    if (!_running) return;
-    _rebindAttempts++;
-    if (_rebindAttempts > _maxRebindAttempts) {
-      _logger.severe(
-        'Max rebind attempts ($_maxRebindAttempts) reached, '
-        'will retry on next watchdog cycle',
-      );
-      _rebindAttempts = 0;
-      return;
-    }
-
-    _logger.info('Rebinding multicast socket (attempt $_rebindAttempts)');
+  /// Leave and rejoin the multicast group to refresh OS-level IGMP state.
+  void _refreshMulticastMembership() {
+    if (!_running || _refreshing || _socket == null) return;
     try {
-      _socket?.close();
-      _socket = null;
-      await _bindSocket();
-      _rebindAttempts = 0;
-      _announce();
-      _logger.info('Socket rebind successful');
+      final group = InternetAddress(_multicastAddress);
+      _socket!.leaveMulticast(group);
+      _socket!.joinMulticast(group);
+      _logger.fine('Multicast group membership refreshed');
     } catch (e) {
-      _logger.warning('Socket rebind failed: $e');
-      _scheduleRebind();
+      _logger.warning(
+        'Failed to refresh multicast membership: $e, triggering full rebind',
+      );
+      _refreshSocket();
     }
   }
 
+  /// Detect network interface changes (IP address changes from sleep/wake,
+  /// DHCP renewal, WiFi reconnect) and trigger a full socket recreation.
+  Future<void> _checkInterfaceChanges() async {
+    if (!_running || _refreshing) return;
+    try {
+      final interfaces = await NetworkInterface.list();
+      final current = interfaces
+          .expand((i) => i.addresses)
+          .map((a) => a.address)
+          .toList()
+        ..sort();
+
+      if (!_listEquals(current, _knownInterfaceAddresses)) {
+        _logger.info('Network interface change detected, refreshing socket');
+        _knownInterfaceAddresses = current;
+        await _refreshSocket();
+      }
+    } catch (e) {
+      _logger.fine('Interface check failed: $e');
+    }
+  }
+
+  Future<void> _snapshotInterfaces() async {
+    try {
+      final interfaces = await NetworkInterface.list();
+      _knownInterfaceAddresses = interfaces
+          .expand((i) => i.addresses)
+          .map((a) => a.address)
+          .toList()
+        ..sort();
+    } catch (_) {}
+  }
+
+  /// Self-packet loopback watchdog: if no UDP datagram (including our own
+  /// multicast-loopback packets) is received for [_watchdogTimeout],
+  /// the socket is presumed dead and is fully recreated.
   void _checkWatchdog() {
-    if (!_running || _rebinding) return;
+    if (!_running || _refreshing) return;
     final elapsed = DateTime.now().difference(_lastReceivedAt);
     if (elapsed > _watchdogTimeout) {
       _logger.warning(
-        'Watchdog: no packets received for ${elapsed.inSeconds}s, triggering rebind',
+        'Watchdog: no packets received for ${elapsed.inSeconds}s, '
+        'refreshing socket',
       );
-      _rebindAttempts = 0;
-      _rebindSocket();
+      _refreshSocket();
+    }
+  }
+
+  /// Fully recreate the multicast socket. Called when health checks detect
+  /// that the socket is no longer functional.
+  Future<void> _refreshSocket() async {
+    if (!_running || _refreshing) return;
+    _refreshing = true;
+    try {
+      try {
+        _socket?.leaveMulticast(InternetAddress(_multicastAddress));
+      } catch (_) {}
+      _socket?.close();
+      _socket = null;
+
+      await Future.delayed(const Duration(milliseconds: 500));
+      if (!_running) return;
+
+      await _bindSocket();
+      _announce();
+      _logger.info('Socket refreshed successfully');
+    } catch (e) {
+      _logger.warning('Socket refresh failed: $e');
+    } finally {
+      _refreshing = false;
     }
   }
 
@@ -202,14 +255,21 @@ class PeerDiscoveryService {
     _running = false;
     _announceTimer?.cancel();
     _cleanupTimer?.cancel();
+    _multicastRefreshTimer?.cancel();
+    _interfaceCheckTimer?.cancel();
     _watchdogTimer?.cancel();
     _announceTimer = null;
     _cleanupTimer = null;
+    _multicastRefreshTimer = null;
+    _interfaceCheckTimer = null;
     _watchdogTimer = null;
+    _refreshing = false;
+
+    try {
+      _socket?.leaveMulticast(InternetAddress(_multicastAddress));
+    } catch (_) {}
     _socket?.close();
     _socket = null;
-    _rebindAttempts = 0;
-    _rebinding = false;
 
     for (final peer in _peers.values.toList()) {
       _peerEventController.add(PeerDeviceEvent(
@@ -218,6 +278,7 @@ class PeerDiscoveryService {
       ));
     }
     _peers.clear();
+    _knownInterfaceAddresses = [];
     _logger.info('PeerDiscoveryService stopped');
   }
 
@@ -259,7 +320,7 @@ class PeerDiscoveryService {
       );
     } catch (e) {
       _logger.warning('Failed to send announce packet: $e');
-      _scheduleRebind();
+      _refreshSocket();
     }
   }
 
@@ -268,7 +329,6 @@ class PeerDiscoveryService {
     final datagram = _socket?.receive();
     if (datagram == null) return;
     _lastReceivedAt = DateTime.now();
-    _rebindAttempts = 0;
 
     try {
       final raw = utf8.decode(datagram.data);
@@ -374,6 +434,14 @@ class PeerDiscoveryService {
   void dispose() {
     stop();
     _peerEventController.close();
+  }
+
+  static bool _listEquals(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 }
 

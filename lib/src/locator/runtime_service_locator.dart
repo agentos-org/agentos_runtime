@@ -64,6 +64,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   TlsCertificateManager? _tlsCertManager;
   String? _saveDirectory;
 
+  final Map<String, DiscoveryRegistration> _savedRegistrations = {};
+  final _peerEventProxy = StreamController<PeerDeviceEvent>.broadcast();
+  StreamSubscription<PeerDeviceEvent>? _peerEventPipe;
+
   /// Current user profile (synchronous access for local queries).
   UserProfile? get userProfile => _userProfile;
 
@@ -120,6 +124,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     }
 
     try {
+      _peerEventPipe?.cancel();
       _peerDiscoveryService?.dispose();
       _peerDiscoveryService = PeerDiscoveryService(
         deviceFingerprint: _deviceFingerprint,
@@ -127,6 +132,14 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         userProfile: _userProfile,
       );
       await _peerDiscoveryService!.start();
+
+      _peerEventPipe = _peerDiscoveryService!.peerEventStream.listen(
+        _peerEventProxy.add,
+      );
+
+      for (final reg in _savedRegistrations.values) {
+        _peerDiscoveryService!.registerApp(reg);
+      }
 
       final saveDir = _saveDirectory ?? _defaultDownloadsDir;
       _fileTransferService?.stop();
@@ -138,6 +151,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       await _fileTransferService!.start();
     } catch (e) {
       _logger.warning('Failed to start nearby services: $e');
+      _peerEventPipe?.cancel();
       _peerDiscoveryService?.dispose();
       _peerDiscoveryService = null;
       _fileTransferService = null;
@@ -152,6 +166,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   }
 
   void _stopNearbyServices() {
+    _peerEventPipe?.cancel();
+    _peerEventPipe = null;
     _peerDiscoveryService?.dispose();
     _peerDiscoveryService = null;
     _fileTransferService?.stop();
@@ -183,8 +199,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       _peerDiscoveryService?.discoveredPeers ?? const [];
 
   @override
-  Stream<PeerDeviceEvent> get peerEventStream =>
-      _peerDiscoveryService?.peerEventStream ?? const Stream.empty();
+  Stream<PeerDeviceEvent> get peerEventStream => _peerEventProxy.stream;
 
   @override
   PeerDevice selfDeviceAsPeer({String? excludeBundleId}) {
@@ -213,11 +228,13 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
 
   @override
   void registerDiscoveryApp(DiscoveryRegistration registration) {
+    _savedRegistrations[registration.bundleId] = registration;
     _peerDiscoveryService?.registerApp(registration);
   }
 
   @override
   void unregisterDiscoveryApp(String bundleId) {
+    _savedRegistrations.remove(bundleId);
     _peerDiscoveryService?.unregisterApp(bundleId);
   }
 
