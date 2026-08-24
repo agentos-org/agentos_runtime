@@ -1,0 +1,4 @@
+# Local-only dependency overrides.
+dependency_overrides:
+  liteagent_sdk_dart:
+    path: ../liteagent_sdk_dart
