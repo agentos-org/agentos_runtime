@@ -36,12 +36,20 @@ class MigrationRunner {
   ///
   /// 返回实际执行的迁移数量。
   Future<int> run({required Future<void> Function() ensureHive}) async {
-    // 换根导入必须在 Hive.init / 版本迁移 / 创建空 dataDir 之前：
-    // 预先创建空目录会阻断 Windows 同卷整树 rename（大数据量会退化成超慢复制）。
-    await Migration053.importLegacyIfNeeded(
-      dataDir: _appSupportPath,
-      legacyDataDirs: _legacyDataDirs,
-    );
+    // 新根已记录 >= 0.5.3 时不再做旧根补拷/裁剪。换根导入必须在「尚未完成
+    // 0.5.3」时、且在创建空 dataDir / Hive.init 之前执行，否则 Windows 同卷
+    // 整树 rename 会被预先建出的空目录阻断。
+    final recordedVersion = await _readCurrentVersion();
+    final skipLegacyImport = recordedVersion != null &&
+        Migration.compareVersions(recordedVersion, '0.5.3') >= 0;
+    if (skipLegacyImport) {
+      _logger.info('数据版本 $recordedVersion，跳过旧根换根导入');
+    } else {
+      await Migration053.importLegacyIfNeeded(
+        dataDir: _appSupportPath,
+        legacyDataDirs: _legacyDataDirs,
+      );
+    }
 
     await Directory(_appSupportPath).create(recursive: true);
 
