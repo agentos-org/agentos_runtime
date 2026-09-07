@@ -15,9 +15,11 @@ import 'package:logging/logging.dart';
 ///
 /// Employs a multi-layered health mechanism to survive OS-level multicast
 /// state corruption caused by sleep/wake, DHCP renewal, or interface changes:
-///   1. Periodic multicast group re-join (every 5 min)
+///   1. Periodic multicast group re-join on ALL valid interfaces (every 5 min)
 ///   2. Network interface change detection (every 2 min)
 ///   3. Self-packet loopback watchdog (60 s timeout)
+///   4. Per-interface multicast join for multi-NIC environments
+///   5. Per-interface announce sending to reach all subnets
 class PeerDiscoveryService {
   static final Logger _logger = Logger('PeerDiscoveryService');
 
@@ -28,6 +30,28 @@ class PeerDiscoveryService {
   static const Duration _multicastRefreshInterval = Duration(minutes: 5);
   static const Duration _interfaceCheckInterval = Duration(minutes: 2);
   static const Duration _watchdogTimeout = Duration(seconds: 60);
+
+  /// Interface name prefixes that are known virtual/tunnel adapters.
+  /// Multicast on these typically fails or causes routing confusion.
+  static const _virtualInterfacePrefixes = [
+    'docker',
+    'br-',
+    'veth',
+    'vmnet',
+    'vboxnet',
+    'virbr',
+    'tun',
+    'tap',
+    'utun',
+    'awdl',
+    'llw',
+    'bridge',
+    'podman',
+    'cni',
+    'flannel',
+    'calico',
+    'weave',
+  ];
 
   final String deviceFingerprint;
   String _deviceDisplayName;
@@ -46,7 +70,16 @@ class PeerDiscoveryService {
   bool _running = false;
   bool _refreshing = false;
   DateTime _lastReceivedAt = DateTime.now();
-  List<String> _knownInterfaceAddresses = [];
+
+  /// Tracked as "interfaceName:ip" pairs for accurate change detection.
+  List<String> _knownInterfaceSignatures = [];
+
+  /// Network interfaces currently joined to the multicast group.
+  final List<NetworkInterface> _joinedInterfaces = [];
+
+  /// Per-interface sockets used to send announce packets on each subnet.
+  /// Key: interface address string. Value: bound socket.
+  final Map<String, RawDatagramSocket> _announceSockets = {};
 
   PeerDiscoveryService({
     required this.deviceFingerprint,
@@ -136,18 +169,89 @@ class PeerDiscoveryService {
     _logger.info('PeerDiscoveryService started on port $multicastPort');
   }
 
+  /// Returns valid physical network interfaces, filtering out loopback,
+  /// link-local, IPv6, and known virtual/tunnel adapters.
+  Future<List<NetworkInterface>> _getValidInterfaces() async {
+    final allInterfaces = await NetworkInterface.list();
+    final result = <NetworkInterface>[];
+
+    for (final iface in allInterfaces) {
+      final nameLower = iface.name.toLowerCase();
+
+      // Skip known virtual/tunnel interface name prefixes
+      if (_virtualInterfacePrefixes.any((p) => nameLower.startsWith(p))) {
+        continue;
+      }
+
+      // Only keep interfaces with at least one valid IPv4 address
+      final hasValidIpv4 = iface.addresses.any((addr) =>
+          addr.type == InternetAddressType.IPv4 &&
+          !addr.isLoopback &&
+          !addr.isLinkLocal &&
+          !addr.address.startsWith('169.254.'));
+
+      if (hasValidIpv4) {
+        result.add(iface);
+      }
+    }
+
+    return result;
+  }
+
   Future<void> _bindSocket() async {
     _socket?.close();
+    _closeAnnounceSockets();
+    _joinedInterfaces.clear();
+
     _socket = await RawDatagramSocket.bind(
       InternetAddress.anyIPv4,
       multicastPort,
       reuseAddress: true,
       reusePort: !Platform.isWindows,
     );
-
-    _socket!.joinMulticast(InternetAddress(_multicastAddress));
     _socket!.broadcastEnabled = true;
     _lastReceivedAt = DateTime.now();
+
+    // Join multicast group on ALL valid network interfaces
+    final group = InternetAddress(_multicastAddress);
+    final validInterfaces = await _getValidInterfaces();
+
+    if (validInterfaces.isEmpty) {
+      // Fallback: join on default interface (OS-chosen)
+      try {
+        _socket!.joinMulticast(group);
+        _logger.info('No valid interfaces found, joined multicast on default');
+      } catch (e) {
+        _logger.warning('Failed to join multicast on default interface: $e');
+      }
+    } else {
+      for (final iface in validInterfaces) {
+        try {
+          _socket!.joinMulticast(group, iface);
+          _joinedInterfaces.add(iface);
+          _logger.info(
+            'Joined multicast on ${iface.name} '
+            '(${iface.addresses.map((a) => a.address).join(", ")})',
+          );
+        } catch (e) {
+          _logger.fine(
+            'Could not join multicast on ${iface.name}: $e',
+          );
+        }
+      }
+      if (_joinedInterfaces.isEmpty) {
+        // All per-interface joins failed; try default as last resort
+        try {
+          _socket!.joinMulticast(group);
+          _logger.warning('All per-interface joins failed, fell back to default');
+        } catch (e) {
+          _logger.warning('Default multicast join also failed: $e');
+        }
+      }
+    }
+
+    // Create per-interface announce sockets for outbound multicast
+    await _createAnnounceSockets(validInterfaces);
 
     _socket!.listen(
       _handleDatagram,
@@ -162,37 +266,127 @@ class PeerDiscoveryService {
     );
   }
 
-  /// Leave and rejoin the multicast group to refresh OS-level IGMP state.
-  void _refreshMulticastMembership() {
-    if (!_running || _refreshing || _socket == null) return;
-    try {
-      final group = InternetAddress(_multicastAddress);
-      _socket!.leaveMulticast(group);
-      _socket!.joinMulticast(group);
-      _logger.fine('Multicast group membership refreshed');
-    } catch (e) {
-      _logger.warning(
-        'Failed to refresh multicast membership: $e, triggering full rebind',
+  /// Creates per-interface UDP sockets for sending announce packets.
+  /// Each socket is bound to a specific interface IP so multicast
+  /// packets go out on that interface.
+  Future<void> _createAnnounceSockets(
+      List<NetworkInterface> interfaces) async {
+    _closeAnnounceSockets();
+
+    for (final iface in interfaces) {
+      for (final addr in iface.addresses) {
+        if (addr.type != InternetAddressType.IPv4 ||
+            addr.isLoopback ||
+            addr.isLinkLocal) {
+          continue;
+        }
+        try {
+          final sock = await RawDatagramSocket.bind(
+            addr,
+            0, // ephemeral port for sending
+            reuseAddress: true,
+          );
+          sock.broadcastEnabled = true;
+          sock.multicastLoopback = false;
+          _announceSockets[addr.address] = sock;
+        } catch (e) {
+          _logger.fine(
+            'Could not create announce socket on ${iface.name}/${addr.address}: $e',
+          );
+        }
+      }
+    }
+
+    if (_announceSockets.isNotEmpty) {
+      _logger.info(
+        'Created ${_announceSockets.length} announce socket(s): '
+        '${_announceSockets.keys.join(", ")}',
       );
-      _refreshSocket();
     }
   }
 
+  void _closeAnnounceSockets() {
+    for (final sock in _announceSockets.values) {
+      try {
+        sock.close();
+      } catch (_) {}
+    }
+    _announceSockets.clear();
+  }
+
+  /// Leave and rejoin the multicast group on ALL valid interfaces to refresh
+  /// OS-level IGMP state.
+  Future<void> _refreshMulticastMembership() async {
+    if (!_running || _refreshing || _socket == null) return;
+
+    final group = InternetAddress(_multicastAddress);
+    final validInterfaces = await _getValidInterfaces();
+
+    // Leave on previously joined interfaces
+    for (final iface in _joinedInterfaces) {
+      try {
+        _socket!.leaveMulticast(group, iface);
+      } catch (_) {}
+    }
+    _joinedInterfaces.clear();
+
+    // Rejoin on current valid interfaces
+    if (validInterfaces.isEmpty) {
+      try {
+        _socket!.leaveMulticast(group);
+      } catch (_) {}
+      try {
+        _socket!.joinMulticast(group);
+        _logger.fine('Multicast membership refreshed on default interface');
+      } catch (e) {
+        _logger.warning(
+          'Failed to refresh multicast membership: $e, triggering full rebind',
+        );
+        _refreshSocket();
+        return;
+      }
+    } else {
+      for (final iface in validInterfaces) {
+        try {
+          _socket!.joinMulticast(group, iface);
+          _joinedInterfaces.add(iface);
+        } catch (e) {
+          _logger.fine(
+            'Could not rejoin multicast on ${iface.name}: $e',
+          );
+        }
+      }
+      if (_joinedInterfaces.isEmpty) {
+        _logger.warning(
+          'All per-interface rejoins failed, triggering full rebind',
+        );
+        _refreshSocket();
+        return;
+      }
+    }
+
+    // Recreate announce sockets for current interfaces
+    await _createAnnounceSockets(validInterfaces);
+    _logger.fine(
+      'Multicast membership refreshed on ${_joinedInterfaces.length} interface(s)',
+    );
+  }
+
   /// Detect network interface changes (IP address changes from sleep/wake,
-  /// DHCP renewal, WiFi reconnect) and trigger a full socket recreation.
+  /// DHCP renewal, WiFi reconnect, adapter plug/unplug) and trigger a full
+  /// socket recreation.
   Future<void> _checkInterfaceChanges() async {
     if (!_running || _refreshing) return;
     try {
-      final interfaces = await NetworkInterface.list();
-      final current = interfaces
-          .expand((i) => i.addresses)
-          .map((a) => a.address)
-          .toList()
-        ..sort();
+      final current = await _buildInterfaceSignatures();
 
-      if (!_listEquals(current, _knownInterfaceAddresses)) {
-        _logger.info('Network interface change detected, refreshing socket');
-        _knownInterfaceAddresses = current;
+      if (!_listEquals(current, _knownInterfaceSignatures)) {
+        _logger.info(
+          'Network interface change detected '
+          '(was ${_knownInterfaceSignatures.length} sig(s), '
+          'now ${current.length} sig(s)), refreshing socket',
+        );
+        _knownInterfaceSignatures = current;
         await _refreshSocket();
       }
     } catch (e) {
@@ -200,14 +394,24 @@ class PeerDiscoveryService {
     }
   }
 
+  /// Build a sorted list of "interfaceName:ip" signatures for all interfaces,
+  /// used for accurate change detection that considers both adapter identity
+  /// and assigned addresses.
+  Future<List<String>> _buildInterfaceSignatures() async {
+    final interfaces = await NetworkInterface.list();
+    final sigs = <String>[];
+    for (final iface in interfaces) {
+      for (final addr in iface.addresses) {
+        sigs.add('${iface.name}:${addr.address}');
+      }
+    }
+    sigs.sort();
+    return sigs;
+  }
+
   Future<void> _snapshotInterfaces() async {
     try {
-      final interfaces = await NetworkInterface.list();
-      _knownInterfaceAddresses = interfaces
-          .expand((i) => i.addresses)
-          .map((a) => a.address)
-          .toList()
-        ..sort();
+      _knownInterfaceSignatures = await _buildInterfaceSignatures();
     } catch (_) {}
   }
 
@@ -232,11 +436,20 @@ class PeerDiscoveryService {
     if (!_running || _refreshing) return;
     _refreshing = true;
     try {
+      final group = InternetAddress(_multicastAddress);
+      for (final iface in _joinedInterfaces) {
+        try {
+          _socket?.leaveMulticast(group, iface);
+        } catch (_) {}
+      }
+      _joinedInterfaces.clear();
+      // Also try leaving the default (in case we joined without interface)
       try {
-        _socket?.leaveMulticast(InternetAddress(_multicastAddress));
+        _socket?.leaveMulticast(group);
       } catch (_) {}
       _socket?.close();
       _socket = null;
+      _closeAnnounceSockets();
 
       await Future.delayed(const Duration(milliseconds: 500));
       if (!_running) return;
@@ -265,11 +478,19 @@ class PeerDiscoveryService {
     _watchdogTimer = null;
     _refreshing = false;
 
+    final group = InternetAddress(_multicastAddress);
+    for (final iface in _joinedInterfaces) {
+      try {
+        _socket?.leaveMulticast(group, iface);
+      } catch (_) {}
+    }
+    _joinedInterfaces.clear();
     try {
-      _socket?.leaveMulticast(InternetAddress(_multicastAddress));
+      _socket?.leaveMulticast(group);
     } catch (_) {}
     _socket?.close();
     _socket = null;
+    _closeAnnounceSockets();
 
     for (final peer in _peers.values.toList()) {
       _peerEventController.add(PeerDeviceEvent(
@@ -278,7 +499,7 @@ class PeerDiscoveryService {
       ));
     }
     _peers.clear();
-    _knownInterfaceAddresses = [];
+    _knownInterfaceSignatures = [];
     _logger.info('PeerDiscoveryService stopped');
   }
 
@@ -312,15 +533,39 @@ class PeerDiscoveryService {
     });
 
     final data = utf8.encode(message);
-    try {
-      _socket!.send(
-        data,
-        InternetAddress(_multicastAddress),
-        multicastPort,
-      );
-    } catch (e) {
-      _logger.warning('Failed to send announce packet: $e');
-      _refreshSocket();
+    final dest = InternetAddress(_multicastAddress);
+
+    if (_announceSockets.isEmpty) {
+      // No per-interface sockets; send via the main socket (default route)
+      try {
+        _socket!.send(data, dest, multicastPort);
+      } catch (e) {
+        _logger.warning('Failed to send announce packet: $e');
+        _refreshSocket();
+      }
+    } else {
+      // Send on each per-interface socket to cover all subnets
+      bool anySent = false;
+      for (final entry in _announceSockets.entries) {
+        try {
+          entry.value.send(data, dest, multicastPort);
+          anySent = true;
+        } catch (e) {
+          _logger.fine(
+            'Failed to send announce on ${entry.key}: $e',
+          );
+        }
+      }
+      // Also send on main socket as fallback
+      try {
+        _socket!.send(data, dest, multicastPort);
+        anySent = true;
+      } catch (_) {}
+
+      if (!anySent) {
+        _logger.warning('Failed to send announce on any interface');
+        _refreshSocket();
+      }
     }
   }
 
@@ -356,16 +601,6 @@ class PeerDiscoveryService {
           })
           .whereType<PeerApp>()
           .toList() ?? const <PeerApp>[];
-
-      // _logger.info(
-      //   'Received announce from ${datagram.address.address}:$port '
-      //   '| fingerprint=$fingerprint '
-      //   '| alias="$alias" '
-      //   '| deviceModel="$deviceModel" '
-      //   '| deviceType=$deviceType '
-      //   '| avatarUrl=${avatarUrl ?? "null"} '
-      //   '| apps=${apps.map((a) => a.bundleId).join(",")}',
-      // );
 
       final device = PeerDevice(
         deviceId: fingerprint,
