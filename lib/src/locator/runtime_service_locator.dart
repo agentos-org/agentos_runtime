@@ -16,6 +16,7 @@ import '../model/model_repository.dart'
 import '../model/model_store.dart';
 import '../nearby/peer_discovery_service.dart';
 import '../nearby/file_transfer_service.dart';
+import '../nearby/transfer_http_server.dart' show AvatarProvider;
 import '../nearby/tls_certificate_manager.dart';
 import '../storage/hive_storage.dart';
 import '../storage/model_records.dart';
@@ -59,6 +60,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   final _userProfileChangedController =
       StreamController<UserProfile?>.broadcast();
 
+  AvatarProvider? _avatarProvider;
+
   PeerDiscoveryService? _peerDiscoveryService;
   FileTransferService? _fileTransferService;
   TlsCertificateManager? _tlsCertManager;
@@ -76,6 +79,14 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     _userProfile = profile;
     _peerDiscoveryService?.updateLocalProfile(profile);
     _userProfileChangedController.add(profile);
+  }
+
+  /// Desktop 宿主注入头像数据提供回调。
+  /// 动态传播到运行中的 FileTransferService / TransferHttpServer，
+  /// 确保登录后立即生效。
+  void setAvatarProvider(AvatarProvider? provider) {
+    _avatarProvider = provider;
+    _fileTransferService?.avatarProvider = provider;
   }
 
   /// Desktop 宿主注入设备指纹
@@ -147,6 +158,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         peerDiscoveryService: _peerDiscoveryService!,
         certManager: _tlsCertManager!,
         saveBaseDir: saveDir,
+        avatarProvider: _avatarProvider,
       );
       await _fileTransferService!.start();
     } catch (e) {
@@ -323,8 +335,12 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       _fileTransferService?.progressStream;
 
   /// Raw pending transfer request stream (includes accept/decline callbacks).
+  /// Also triggers automatic receive-history recording on transfer completion.
   Stream<PendingTransferRequest>? get pendingTransferRequestStream =>
-      _fileTransferService?.pendingTransferStream;
+      _fileTransferService?.pendingTransferStream.map((req) {
+        _autoRecordReceiveHistory(req);
+        return req;
+      });
 
   /// Cancel an active file transfer.
   Future<bool> cancelFileTransfer(String transferId) async =>

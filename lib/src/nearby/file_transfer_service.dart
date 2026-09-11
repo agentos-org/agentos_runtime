@@ -29,6 +29,7 @@ class FileTransferService {
 
   final PeerDiscoveryService peerDiscoveryService;
   final TlsCertificateManager _certManager;
+  AvatarProvider? _avatarProvider;
   String _saveBaseDir;
 
   TransferHttpServer? _httpServer;
@@ -49,12 +50,20 @@ class FileTransferService {
     required this.peerDiscoveryService,
     required TlsCertificateManager certManager,
     required String saveBaseDir,
+    AvatarProvider? avatarProvider,
   })  : _certManager = certManager,
+        _avatarProvider = avatarProvider,
         _saveBaseDir = saveBaseDir;
 
   bool get isRunning => _running;
   int get serverPort => _httpServer?.port ?? 0;
   String get saveBaseDir => _saveBaseDir;
+
+  /// 动态更新头像数据提供回调（登录/登出时调用）。
+  set avatarProvider(AvatarProvider? provider) {
+    _avatarProvider = provider;
+    _httpServer?.avatarProvider = provider;
+  }
 
   /// Update the save directory for received files.
   set saveBaseDir(String path) {
@@ -97,6 +106,7 @@ class FileTransferService {
     _httpServer = TransferHttpServer(
       certManager: _certManager,
       saveBaseDir: _saveBaseDir,
+      avatarProvider: _avatarProvider,
       port: 53417,
       onTransferRequest: _handleIncomingRequest,
       onFileReceived: _handleFileReceived,

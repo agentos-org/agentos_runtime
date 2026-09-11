@@ -57,14 +57,21 @@ typedef TransferRequestHandler = Future<TransferDecision> Function(
   IncomingTransferRequest request,
 );
 
+/// 头像数据提供回调：返回头像的二进制数据和 MIME 类型。
+/// 返回 null 表示当前用户没有头像。
+typedef AvatarProvider = Future<({List<int> bytes, String mimeType})?> Function();
+
 /// HTTPS server that implements the LocalSend v2 file transfer protocol.
 ///
 /// Listens for prepare-upload and upload requests from peer AgentOS devices.
+/// Also serves a `/api/localsend/v2/avatar` endpoint for peer-to-peer avatar
+/// retrieval, bypassing cross-server authentication issues.
 class TransferHttpServer {
   static final Logger _logger = Logger('TransferHttpServer');
 
   final TlsCertificateManager _certManager;
   final TransferRequestHandler _onTransferRequest;
+  AvatarProvider? _avatarProvider;
   final void Function(String sessionId, String fileId, String path)?
       _onFileReceived;
   final void Function(String sessionId, String fileId, double progress)?
@@ -88,12 +95,25 @@ class TransferHttpServer {
 
   set saveBaseDir(String path) => _saveBaseDir = path;
 
+  /// 动态更新头像数据提供回调（登录/登出时调用）。
+  set avatarProvider(AvatarProvider? provider) {
+    _avatarProvider = provider;
+    _avatarCache = null;
+    _avatarCacheTime = null;
+  }
+
   String _saveBaseDir;
+
+  // 头像缓存，避免每次请求都重新获取
+  ({List<int> bytes, String mimeType})? _avatarCache;
+  DateTime? _avatarCacheTime;
+  static const _avatarCacheDuration = Duration(minutes: 5);
 
   TransferHttpServer({
     required TlsCertificateManager certManager,
     required TransferRequestHandler onTransferRequest,
     required String saveBaseDir,
+    AvatarProvider? avatarProvider,
     void Function(String sessionId, String fileId, String path)? onFileReceived,
     void Function(String sessionId, String fileId, double progress)? onProgress,
     void Function(String sessionId, String error)? onTransferError,
@@ -101,6 +121,7 @@ class TransferHttpServer {
     int port = 53417,
   })  : _certManager = certManager,
         _onTransferRequest = onTransferRequest,
+        _avatarProvider = avatarProvider,
         _saveBaseDir = saveBaseDir,
         _onFileReceived = onFileReceived,
         _onProgress = onProgress,
@@ -153,6 +174,9 @@ class TransferHttpServer {
       } else if (path == '/api/localsend/v2/cancel' &&
           request.method == 'POST') {
         await _handleCancel(request);
+      } else if (path == '/api/localsend/v2/avatar' &&
+          request.method == 'GET') {
+        await _handleAvatar(request);
       } else {
         request.response.statusCode = HttpStatus.notFound;
         await request.response.close();
@@ -163,6 +187,55 @@ class TransferHttpServer {
         request.response.statusCode = HttpStatus.internalServerError;
         await request.response.close();
       } catch (_) {}
+    }
+  }
+
+  /// 处理头像请求，返回当前用户的头像图片数据。
+  /// 附近设备可通过此端点直接获取头像，无需跨服务器认证。
+  Future<void> _handleAvatar(HttpRequest request) async {
+    if (_avatarProvider == null) {
+      request.response.statusCode = HttpStatus.notFound;
+      await request.response.close();
+      return;
+    }
+
+    try {
+      // 检查缓存是否有效
+      final now = DateTime.now();
+      if (_avatarCache != null &&
+          _avatarCacheTime != null &&
+          now.difference(_avatarCacheTime!) < _avatarCacheDuration) {
+        final cached = _avatarCache!;
+        request.response.statusCode = HttpStatus.ok;
+        request.response.headers.contentType = ContentType.parse(cached.mimeType);
+        request.response.headers.set('Cache-Control', 'public, max-age=300');
+        request.response.add(cached.bytes);
+        await request.response.close();
+        return;
+      }
+
+      final result = await _avatarProvider!();
+      if (result == null) {
+        _avatarCache = null;
+        _avatarCacheTime = null;
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+        return;
+      }
+
+      // 更新缓存
+      _avatarCache = result;
+      _avatarCacheTime = now;
+
+      request.response.statusCode = HttpStatus.ok;
+      request.response.headers.contentType = ContentType.parse(result.mimeType);
+      request.response.headers.set('Cache-Control', 'public, max-age=300');
+      request.response.add(result.bytes);
+      await request.response.close();
+    } catch (e) {
+      _logger.warning('头像请求处理失败: $e');
+      request.response.statusCode = HttpStatus.internalServerError;
+      await request.response.close();
     }
   }
 

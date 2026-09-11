@@ -52,6 +52,7 @@ export 'src/gateway/gateway_host.dart';
 // Nearby Transfer
 export 'src/nearby/file_transfer_service.dart'
     show PendingTransferRequest, PendingFileEntry;
+export 'src/nearby/transfer_http_server.dart' show AvatarProvider;
 
 // 模型
 export 'src/model/model_repository.dart';
