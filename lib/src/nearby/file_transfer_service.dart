@@ -40,6 +40,8 @@ class FileTransferService {
   final _incomingController =
       StreamController<PendingTransferRequest>.broadcast();
   final _progressController = StreamController<TransferSession>.broadcast();
+  final _pairingController =
+      StreamController<PendingPairingRequest>.broadcast();
 
   final Map<String, FileReceivePolicy> _receivePolicies = {};
   final Set<String> _allowedBundleIds = {};
@@ -76,6 +78,10 @@ class FileTransferService {
 
   Stream<TransferSession> get progressStream => _progressController.stream;
 
+  /// 配对请求事件流
+  Stream<PendingPairingRequest> get pairingRequestStream =>
+      _pairingController.stream;
+
   /// Set which bundleIds are allowed to receive files.
   void setAllowedBundleIds(Set<String> bundleIds) {
     _allowedBundleIds
@@ -109,6 +115,7 @@ class FileTransferService {
       avatarProvider: _avatarProvider,
       port: 53417,
       onTransferRequest: _handleIncomingRequest,
+      onPairingRequest: _handlePairingRequest,
       onFileReceived: _handleFileReceived,
       onProgress: _handleReceiveProgress,
       onTransferError: _handleTransferError,
@@ -161,6 +168,8 @@ class FileTransferService {
     required List<TransferFileInfo> files,
     String? userId,
     String? targetBundleId,
+    String? targetHost,
+    int? targetPort,
   }) async {
     final transferId = 'tf-${uniqueId(shorter: true)}';
 
@@ -177,10 +186,23 @@ class FileTransferService {
     _activeSessions[transferId] = session;
     _progressController.add(session);
 
-    // Find the target peer
-    final peer = peerDiscoveryService.discoveredPeers
-        .where((p) => p.deviceId == targetDeviceId)
-        .firstOrNull;
+    // When targetHost is provided, send directly without discoveredPeers lookup.
+    PeerDevice? peer;
+    if (targetHost != null) {
+      peer = PeerDevice(
+        deviceId: targetDeviceId,
+        name: targetDeviceId,
+        deviceName: '',
+        deviceType: 'desktop',
+        host: targetHost,
+        port: targetPort ?? 53417,
+        apps: const [],
+      );
+    } else {
+      peer = peerDiscoveryService.discoveredPeers
+          .where((p) => p.deviceId == targetDeviceId)
+          .firstOrNull;
+    }
 
     if (peer == null) {
       session.state = TransferState.failed;
@@ -611,10 +633,42 @@ class FileTransferService {
     _logger.info('Receive session $sessionId cancelled by sender');
   }
 
+  /// 处理配对请求：通过事件流通知上层 UI，等待用户决策
+  Future<bool> _handlePairingRequest(PairingRequest request) async {
+    final completer = Completer<bool>();
+    final pending = PendingPairingRequest(
+      request: request,
+      accept: () {
+        if (!completer.isCompleted) completer.complete(true);
+      },
+      decline: () {
+        if (!completer.isCompleted) completer.complete(false);
+      },
+    );
+    _pairingController.add(pending);
+    return completer.future;
+  }
+
+  /// 更新本机设备信息（配对响应中返回给请求方）
+  void setLocalDeviceInfo({
+    required String fingerprint,
+    required String alias,
+    required String deviceModel,
+    String? avatarUrl,
+  }) {
+    _httpServer?.setLocalDeviceInfo(
+      fingerprint: fingerprint,
+      alias: alias,
+      deviceModel: deviceModel,
+      avatarUrl: avatarUrl,
+    );
+  }
+
   void dispose() {
     stop();
     _incomingController.close();
     _progressController.close();
+    _pairingController.close();
   }
 }
 

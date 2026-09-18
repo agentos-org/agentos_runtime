@@ -61,6 +61,59 @@ typedef TransferRequestHandler = Future<TransferDecision> Function(
 /// 返回 null 表示当前用户没有头像。
 typedef AvatarProvider = Future<({List<int> bytes, String mimeType})?> Function();
 
+/// 配对请求信息
+class PairingRequest {
+  final String fingerprint;
+  final String alias;
+  final String deviceModel;
+  final String host;
+  final int port;
+  final String? avatarUrl;
+
+  const PairingRequest({
+    required this.fingerprint,
+    required this.alias,
+    required this.deviceModel,
+    required this.host,
+    required this.port,
+    this.avatarUrl,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'fingerprint': fingerprint,
+    'alias': alias,
+    'deviceModel': deviceModel,
+    'host': host,
+    'port': port,
+    if (avatarUrl != null) 'avatarUrl': avatarUrl,
+  };
+
+  factory PairingRequest.fromJson(Map<String, dynamic> json) => PairingRequest(
+    fingerprint: json['fingerprint'] as String? ?? '',
+    alias: json['alias'] as String? ?? '',
+    deviceModel: json['deviceModel'] as String? ?? '',
+    host: json['host'] as String? ?? '',
+    port: json['port'] as int? ?? 53417,
+    avatarUrl: json['avatarUrl'] as String?,
+  );
+}
+
+/// 待处理的配对请求（附带 accept/decline 回调）
+class PendingPairingRequest {
+  final PairingRequest request;
+  final void Function() accept;
+  final void Function() decline;
+
+  const PendingPairingRequest({
+    required this.request,
+    required this.accept,
+    required this.decline,
+  });
+}
+
+/// 配对请求回调：上层处理配对请求并返回是否同意
+typedef PairingRequestHandler = Future<bool> Function(PairingRequest request);
+
 /// HTTPS server that implements the LocalSend v2 file transfer protocol.
 ///
 /// Listens for prepare-upload and upload requests from peer AgentOS devices.
@@ -71,6 +124,7 @@ class TransferHttpServer {
 
   final TlsCertificateManager _certManager;
   final TransferRequestHandler _onTransferRequest;
+  PairingRequestHandler? _onPairingRequest;
   AvatarProvider? _avatarProvider;
   final void Function(String sessionId, String fileId, String path)?
       _onFileReceived;
@@ -102,6 +156,11 @@ class TransferHttpServer {
     _avatarCacheTime = null;
   }
 
+  /// 动态更新配对请求处理回调。
+  set pairingRequestHandler(PairingRequestHandler? handler) {
+    _onPairingRequest = handler;
+  }
+
   String _saveBaseDir;
 
   // 头像缓存，避免每次请求都重新获取
@@ -114,6 +173,7 @@ class TransferHttpServer {
     required TransferRequestHandler onTransferRequest,
     required String saveBaseDir,
     AvatarProvider? avatarProvider,
+    PairingRequestHandler? onPairingRequest,
     void Function(String sessionId, String fileId, String path)? onFileReceived,
     void Function(String sessionId, String fileId, double progress)? onProgress,
     void Function(String sessionId, String error)? onTransferError,
@@ -121,6 +181,7 @@ class TransferHttpServer {
     int port = 53417,
   })  : _certManager = certManager,
         _onTransferRequest = onTransferRequest,
+        _onPairingRequest = onPairingRequest,
         _avatarProvider = avatarProvider,
         _saveBaseDir = saveBaseDir,
         _onFileReceived = onFileReceived,
@@ -177,6 +238,9 @@ class TransferHttpServer {
       } else if (path == '/api/localsend/v2/avatar' &&
           request.method == 'GET') {
         await _handleAvatar(request);
+      } else if (path == '/api/localsend/v2/pair-request' &&
+          request.method == 'POST') {
+        await _handlePairRequest(request);
       } else {
         request.response.statusCode = HttpStatus.notFound;
         await request.response.close();
@@ -513,5 +577,81 @@ class TransferHttpServer {
     final random = DateTime.now().microsecondsSinceEpoch;
     final r2 = (random * 7 + 13) & 0xFFFFFFFF;
     return '${random.toRadixString(36)}${r2.toRadixString(36)}';
+  }
+
+  /// 处理配对请求：解析对方设备信息，询问用户是否同意配对。
+  Future<void> _handlePairRequest(HttpRequest request) async {
+    if (_onPairingRequest == null) {
+      request.response.statusCode = HttpStatus.serviceUnavailable;
+      await request.response.close();
+      return;
+    }
+
+    final body = await utf8.decoder.bind(request).join();
+    final Map<String, dynamic> payload;
+    try {
+      payload = jsonDecode(body) as Map<String, dynamic>;
+    } catch (_) {
+      request.response.statusCode = HttpStatus.badRequest;
+      await request.response.close();
+      return;
+    }
+
+    final senderHost = request.connectionInfo?.remoteAddress.address ?? '';
+    final pairingRequest = PairingRequest(
+      fingerprint: payload['fingerprint'] as String? ?? '',
+      alias: payload['alias'] as String? ?? '',
+      deviceModel: payload['deviceModel'] as String? ?? '',
+      host: senderHost,
+      port: payload['port'] as int? ?? 53417,
+      avatarUrl: payload['avatarUrl'] as String?,
+    );
+
+    _logger.info('Received pairing request from ${pairingRequest.alias} (${pairingRequest.host})');
+
+    try {
+      final accepted = await _onPairingRequest!(pairingRequest)
+          .timeout(const Duration(seconds: 30), onTimeout: () => false);
+
+      final responseBody = <String, dynamic>{'accepted': accepted};
+      if (accepted) {
+        // 返回本机设备信息给请求方
+        responseBody['fingerprint'] = _localFingerprint;
+        responseBody['alias'] = _localAlias;
+        responseBody['deviceModel'] = _localDeviceModel;
+        responseBody['port'] = _port;
+        if (_localAvatarUrl != null) {
+          responseBody['avatarUrl'] = _localAvatarUrl;
+        }
+      }
+
+      request.response.statusCode = HttpStatus.ok;
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode(responseBody));
+      await request.response.close();
+    } catch (e) {
+      _logger.warning('Pairing request handling failed: $e');
+      request.response.statusCode = HttpStatus.requestTimeout;
+      await request.response.close();
+    }
+  }
+
+  // 本机设备信息（由上层设置）
+  String _localFingerprint = '';
+  String _localAlias = '';
+  String _localDeviceModel = '';
+  String? _localAvatarUrl;
+
+  /// 更新本机设备信息（用于配对响应）
+  void setLocalDeviceInfo({
+    required String fingerprint,
+    required String alias,
+    required String deviceModel,
+    String? avatarUrl,
+  }) {
+    _localFingerprint = fingerprint;
+    _localAlias = alias;
+    _localDeviceModel = deviceModel;
+    _localAvatarUrl = avatarUrl;
   }
 }

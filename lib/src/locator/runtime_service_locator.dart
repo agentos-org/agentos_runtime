@@ -16,7 +16,8 @@ import '../model/model_repository.dart'
 import '../model/model_store.dart';
 import '../nearby/peer_discovery_service.dart';
 import '../nearby/file_transfer_service.dart';
-import '../nearby/transfer_http_server.dart' show AvatarProvider;
+import '../nearby/transfer_http_server.dart'
+    show AvatarProvider, PairingRequest, PendingPairingRequest;
 import '../nearby/tls_certificate_manager.dart';
 import '../storage/hive_storage.dart';
 import '../storage/model_records.dart';
@@ -79,6 +80,12 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     _userProfile = profile;
     _peerDiscoveryService?.updateLocalProfile(profile);
     _userProfileChangedController.add(profile);
+    _fileTransferService?.setLocalDeviceInfo(
+      fingerprint: _deviceFingerprint,
+      alias: profile?.name ?? _deviceDisplayName,
+      deviceModel: _deviceDisplayName,
+      avatarUrl: profile?.avatarUrl,
+    );
   }
 
   /// Desktop 宿主注入头像数据提供回调。
@@ -161,6 +168,13 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         avatarProvider: _avatarProvider,
       );
       await _fileTransferService!.start();
+
+      _fileTransferService!.setLocalDeviceInfo(
+        fingerprint: _deviceFingerprint,
+        alias: _userProfile?.name ?? _deviceDisplayName,
+        deviceModel: _deviceDisplayName,
+        avatarUrl: _userProfile?.avatarUrl,
+      );
     } catch (e) {
       _logger.warning('Failed to start nearby services: $e');
       _peerEventPipe?.cancel();
@@ -255,12 +269,15 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       _peerDiscoveryService?.registeredApps ?? const [];
 
   @override
+  @override
   Future<TransferSession> sendFiles({
     required String targetDeviceId,
     required String bundleId,
     required List<TransferFileInfo> files,
     String? userId,
     String? targetBundleId,
+    String? targetHost,
+    int? targetPort,
   }) async {
     if (_fileTransferService == null) {
       return TransferSession(
@@ -280,6 +297,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       files: files,
       userId: userId,
       targetBundleId: targetBundleId,
+      targetHost: targetHost,
+      targetPort: targetPort,
     );
     _autoRecordSendHistory(session, targetDeviceId);
     return session;
@@ -341,6 +360,60 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         _autoRecordReceiveHistory(req);
         return req;
       });
+
+  /// 配对请求事件流
+  Stream<PendingPairingRequest>? get pairingRequestStream =>
+      _fileTransferService?.pairingRequestStream;
+
+  /// 通过 HTTPS 向指定 IP 发送配对请求
+  Future<PairingRequest?> sendPairingRequest({
+    required String targetHost,
+    int targetPort = 53417,
+  }) async {
+    final client = HttpClient();
+    client.badCertificateCallback = (_, __, ___) => true;
+    client.connectionTimeout = const Duration(seconds: 5);
+
+    try {
+      final uri = Uri.parse('https://$targetHost:$targetPort/api/localsend/v2/pair-request');
+      final request = await client.postUrl(uri);
+      request.headers.contentType = ContentType.json;
+
+      final body = jsonEncode({
+        'fingerprint': _deviceFingerprint,
+        'alias': _userProfile?.name ?? _deviceDisplayName,
+        'deviceModel': _deviceDisplayName,
+        'port': _fileTransferService?.serverPort ?? 53417,
+        'avatarUrl': _userProfile?.avatarUrl,
+      });
+      request.write(body);
+
+      final response = await request.close().timeout(const Duration(seconds: 35));
+      if (response.statusCode != 200) {
+        _logger.warning('Pairing request rejected: status=${response.statusCode}');
+        return null;
+      }
+
+      final responseBody = await utf8.decoder.bind(response).join();
+      final payload = jsonDecode(responseBody) as Map<String, dynamic>;
+      final accepted = payload['accepted'] as bool? ?? false;
+      if (!accepted) return null;
+
+      return PairingRequest(
+        fingerprint: payload['fingerprint'] as String? ?? '',
+        alias: payload['alias'] as String? ?? '',
+        deviceModel: payload['deviceModel'] as String? ?? '',
+        host: targetHost,
+        port: payload['port'] as int? ?? targetPort,
+        avatarUrl: payload['avatarUrl'] as String?,
+      );
+    } catch (e) {
+      _logger.warning('Failed to send pairing request to $targetHost: $e');
+      return null;
+    } finally {
+      client.close();
+    }
+  }
 
   /// Cancel an active file transfer.
   Future<bool> cancelFileTransfer(String transferId) async =>
