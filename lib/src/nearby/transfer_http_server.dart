@@ -525,6 +525,16 @@ class TransferHttpServer {
     _sessionFiles.clear();
   }
 
+  /// 取消指定的接收会话（由接收方主动触发）。
+  /// 清理服务器侧的活跃 session，使后续发送方的上传请求因找不到 session 而失败。
+  bool cancelActiveSession(String sessionId) {
+    if (_activeSessionId == sessionId) {
+      _cleanupSession();
+      return true;
+    }
+    return false;
+  }
+
   Future<String> _getSavePath(String sessionId, String fileName) async {
     final candidate = p.join(_saveBaseDir, fileName);
     final parentDir = Directory(p.dirname(candidate));

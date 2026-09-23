@@ -10,6 +10,12 @@ import 'peer_discovery_service.dart';
 import 'tls_certificate_manager.dart';
 import 'transfer_http_server.dart';
 
+/// 上传被取消时抛出的内部异常
+class _TransferCancelledException implements Exception {
+  @override
+  String toString() => 'Transfer cancelled';
+}
+
 /// 发送会话的元信息，用于在取消时定位接收方。
 class _SendSessionMeta {
   final String peerHost;
@@ -37,6 +43,7 @@ class FileTransferService {
 
   final Map<String, TransferSession> _activeSessions = {};
   final Map<String, _SendSessionMeta> _sendSessionMetas = {};
+  final Set<String> _cancelledTransferIds = {};
   final _incomingController =
       StreamController<PendingTransferRequest>.broadcast();
   final _progressController = StreamController<TransferSession>.broadcast();
@@ -376,6 +383,7 @@ class FileTransferService {
           fileId: fileId,
           token: token,
           fileInfo: fileInfo,
+          transferId: session.transferId,
           onProgress: (fileProgress) {
             session.fileProgress[fileInfo.fileName] = fileProgress;
             if (totalBytes > 0) {
@@ -392,6 +400,9 @@ class FileTransferService {
           session.progress = (bytesDone / totalBytes).clamp(0.0, 1.0);
         }
         _progressController.add(session);
+      } on _TransferCancelledException {
+        _logger.info('Upload of ${fileInfo.fileName} interrupted by cancel');
+        break;
       } catch (e) {
         _logger.warning('Failed to upload file ${fileInfo.fileName}: $e');
         session.fileStates[fileInfo.fileName] = FileTransferState.failed;
@@ -414,6 +425,7 @@ class FileTransferService {
       _progressController.add(session);
       _logger.info('Transfer ${session.transferId} completed successfully');
     }
+    _cancelledTransferIds.remove(session.transferId);
     _sendSessionMetas.remove(session.transferId);
   }
 
@@ -431,6 +443,7 @@ class FileTransferService {
     required String token,
     required TransferFileInfo fileInfo,
     required void Function(double progress) onProgress,
+    String? transferId,
   }) async {
     final uploadUri = Uri.parse(
       'https://$host:$port/api/localsend/v2/upload'
@@ -448,6 +461,9 @@ class FileTransferService {
 
     int bytesSent = 0;
     final progressStream = file.openRead().map((chunk) {
+      if (transferId != null && _cancelledTransferIds.contains(transferId)) {
+        throw _TransferCancelledException();
+      }
       bytesSent += chunk.length;
       if (fileSize > 0) {
         onProgress((bytesSent / fileSize).clamp(0.0, 1.0));
@@ -495,6 +511,7 @@ class FileTransferService {
         session.state == TransferState.cancelled) {
       return false;
     }
+    _cancelledTransferIds.add(transferId);
     session.state = TransferState.cancelled;
     _progressController.add(session);
 
@@ -508,6 +525,25 @@ class FileTransferService {
 
   TransferSession? getSession(String transferId) =>
       _activeSessions[transferId];
+
+  /// Cancel an active receive session (initiated by the receiver).
+  ///
+  /// Marks the local session as cancelled, notifies the progress stream,
+  /// and cleans up the HTTP server session so subsequent uploads from the
+  /// sender fail.
+  Future<bool> cancelReceiveSession(String sessionId) async {
+    final session = _activeSessions[sessionId];
+    if (session == null) return false;
+    if (session.state == TransferState.completed ||
+        session.state == TransferState.cancelled) {
+      return false;
+    }
+    session.state = TransferState.cancelled;
+    _progressController.add(session);
+    _httpServer?.cancelActiveSession(sessionId);
+    _logger.info('Receive session $sessionId cancelled by receiver');
+    return true;
+  }
 
   // --- Receive handlers ---
 

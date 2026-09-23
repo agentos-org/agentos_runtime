@@ -419,6 +419,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   Future<bool> cancelFileTransfer(String transferId) async =>
       await _fileTransferService?.cancelTransfer(transferId) ?? false;
 
+  /// Cancel an active receive session (initiated by the receiver).
+  Future<bool> cancelReceiveSession(String sessionId) async =>
+      await _fileTransferService?.cancelReceiveSession(sessionId) ?? false;
+
   // --- Transfer History (scoped by deviceId:userId) ---
 
   String _historyScope(String? userId) =>
