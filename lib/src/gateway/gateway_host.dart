@@ -82,6 +82,9 @@ class GatewayHost {
   /// App authorization delivery bridge (available after start)
   AuthKitBridge? _authKitBridge;
 
+  /// Shared NotifyKit center. Available after [initialize].
+  NotifyKitService? _notifyKitService;
+
   /// 服务定位器
   late final RuntimeServiceLocator _serviceLocator;
   late final Future<KernelBootstrapResult> _bootstrapFuture;
@@ -139,6 +142,8 @@ class GatewayHost {
   /// 否则 SDK 投递会得到 `desktop_not_ready`。
   AuthKitBridge? get authKitBridge => _authKitBridge;
 
+  NotifyKitService? get notifyKitService => _notifyKitService;
+
   /// Internal AppKit token used by the Harness sidecar to call ToolKit.
   /// This is intentionally not part of the public service locator contract.
   String? get harnessAgentosToken => _harnessAgentosToken;
@@ -170,6 +175,7 @@ class GatewayHost {
     bool exposeLan = true,
     bool enableHarness = false,
     int? harnessPort,
+    NotifyKitService? notifyKitService,
   }) {
     if (_isInitialized) {
       return;
@@ -181,6 +187,7 @@ class GatewayHost {
     _dataPath = dataPath;
     _enableHarness = enableHarness;
     _harnessPort = harnessPort ?? ApiConfig.defaultHarnessPort;
+    _notifyKitService = notifyKitService ?? NotifyKitService();
     _harnessAgentosToken = null;
     _bindAddress = exposeLan
         ? InternetAddress.anyIPv4
@@ -275,6 +282,10 @@ class GatewayHost {
         },
         onHarnessKitReady: (token) {
           _harnessAgentosToken = token;
+        },
+        notifyKitService: _notifyKitService,
+        onNotifyKitReady: (service) {
+          _notifyKitService = service;
         },
       );
 

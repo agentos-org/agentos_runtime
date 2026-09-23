@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:agentos_api/agentos_api.dart' show NotifyKitService;
 import 'package:agentos_kernel/agentos_kernel.dart' show KernelService;
 import 'package:liteagent_sdk_dart/liteagent_sdk_dart.dart' show LiteAgentSDK;
 import 'package:logging/logging.dart';
@@ -41,6 +42,7 @@ class AgentOSRuntime {
     required this.host,
     required this.config,
     required this.appCatalog,
+    required this.notifyKit,
   });
 
   /// 平台宿主
@@ -51,6 +53,9 @@ class AgentOSRuntime {
 
   /// 应用目录（嵌入式为 EmptyAppCatalog，天然排除第三方应用）
   final AppCatalogProvider appCatalog;
+
+  /// Shared platform notification center used by Runtime, Apps and the Shell.
+  final NotifyKitService notifyKit;
 
   final _eventsController = StreamController<RuntimeEvent>.broadcast();
 
@@ -68,9 +73,15 @@ class AgentOSRuntime {
     required RuntimeHost host,
     RuntimeConfig config = const RuntimeConfig(),
     AppCatalogProvider appCatalog = const EmptyAppCatalog(),
+    NotifyKitService? notifyKit,
   }) async {
     RuntimeEnv.bind(host, legacyDataDirs: config.legacyDataDirs);
-    return AgentOSRuntime._(host: host, config: config, appCatalog: appCatalog);
+    return AgentOSRuntime._(
+      host: host,
+      config: config,
+      appCatalog: appCatalog,
+      notifyKit: notifyKit ?? NotifyKitService(),
+    );
   }
 
   // ===========================================================================
@@ -138,6 +149,7 @@ class AgentOSRuntime {
       exposeLan: config.gatewayExposeLan,
       enableHarness: config.startHarness,
       harnessPort: config.harnessPort,
+      notifyKitService: notifyKit,
     );
 
     // 3. 启动守护服务（Gateway + 后端服务）
