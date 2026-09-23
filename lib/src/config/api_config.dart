@@ -50,6 +50,9 @@ class ApiConfig {
   /// Embedding 服务默认端口
   static const int defaultEmbeddingPort = 9537;
 
+  /// Harness sidecar 默认端口
+  static const int defaultHarnessPort = api.ApiConfig.defaultHarnessPort;
+
   /// Chroma 向量数据库默认端口
   static const int defaultChromaPort = 8000;
 

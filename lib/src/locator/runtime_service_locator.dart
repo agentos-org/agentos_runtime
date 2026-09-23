@@ -360,7 +360,6 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         _autoRecordReceiveHistory(req);
         return req;
       });
-
   /// 配对请求事件流
   Stream<PendingPairingRequest>? get pairingRequestStream =>
       _fileTransferService?.pairingRequestStream;

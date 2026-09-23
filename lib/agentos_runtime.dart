@@ -38,6 +38,7 @@ export 'src/migration/support_layout.dart';
 export 'src/supervisor/service_supervisor.dart';
 export 'src/supervisor/process_registry.dart';
 export 'src/supervisor/services/agent_server_service.dart';
+export 'src/supervisor/services/harness_server_service.dart';
 export 'src/supervisor/services/opentool_daemon_service.dart';
 export 'src/supervisor/services/embedding_service.dart';
 export 'src/supervisor/services/llama_service.dart';

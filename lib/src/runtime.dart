@@ -70,11 +70,7 @@ class AgentOSRuntime {
     AppCatalogProvider appCatalog = const EmptyAppCatalog(),
   }) async {
     RuntimeEnv.bind(host, legacyDataDirs: config.legacyDataDirs);
-    return AgentOSRuntime._(
-      host: host,
-      config: config,
-      appCatalog: appCatalog,
-    );
+    return AgentOSRuntime._(host: host, config: config, appCatalog: appCatalog);
   }
 
   // ===========================================================================
@@ -117,11 +113,7 @@ class AgentOSRuntime {
       try {
         await _runMigrations();
       } catch (e, st) {
-        _logger.warning(
-          '数据迁移未完全成功，仍以新根启动: ${host.dataDir}',
-          e,
-          st,
-        );
+        _logger.warning('数据迁移未完全成功，仍以新根启动: ${host.dataDir}', e, st);
         await Directory(host.dataDir).create(recursive: true);
         if (!HiveStorage.isInitialized) {
           await HiveStorage.init(host.dataDir);
@@ -144,26 +136,35 @@ class AgentOSRuntime {
       dataPath: host.dataDir,
       appCatalog: appCatalog,
       exposeLan: config.gatewayExposeLan,
+      enableHarness: config.startHarness,
+      harnessPort: config.harnessPort,
     );
 
     // 3. 启动守护服务（Gateway + 后端服务）
     _emit(RuntimeEventType.bootProgress, '启动守护服务');
     final ok = await services.initialize(
       startEmbeddings: config.startEmbeddings,
+      startHarness: config.startHarness,
+      harnessPort: config.harnessPort,
+      harnessNodeBin: config.harnessNodeBin,
     );
     if (!ok) {
       final failure = gateway.lastStartFailure;
       if (failure?.kind == GatewayStartFailureKind.coreInitError) {
-        _eventsController.add(RuntimeEvent(
-          type: RuntimeEventType.fatalError,
-          message: '核心服务初始化失败: ${failure?.error}',
-        ));
+        _eventsController.add(
+          RuntimeEvent(
+            type: RuntimeEventType.fatalError,
+            message: '核心服务初始化失败: ${failure?.error}',
+          ),
+        );
       } else {
-        _eventsController.add(RuntimeEvent(
-          type: RuntimeEventType.portConflict,
-          message: 'Gateway 端口被占用: ${gateway.currentPort}',
-          port: gateway.currentPort,
-        ));
+        _eventsController.add(
+          RuntimeEvent(
+            type: RuntimeEventType.portConflict,
+            message: 'Gateway 端口被占用: ${gateway.currentPort}',
+            port: gateway.currentPort,
+          ),
+        );
       }
       return false;
     }

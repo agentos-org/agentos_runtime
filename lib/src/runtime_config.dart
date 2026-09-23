@@ -11,6 +11,18 @@ class RuntimeConfig {
   /// 是否启动 embeddings 服务（null 时按运行档位决定：desktop 启动，embedded 不启动）
   final bool? startEmbeddings;
 
+  /// 是否启动 Harness sidecar。
+  ///
+  /// 默认关闭，避免改变其它 runtime 宿主的进程集合；当前 AgentOS
+  /// 入口会显式打开它，因为 Harness WebApp 由该应用内置。
+  final bool startHarness;
+
+  /// Harness sidecar 监听端口
+  final int harnessPort;
+
+  /// Harness sidecar 使用的 Node.js 路径（供 DeepSeek 引擎使用）
+  final String? harnessNodeBin;
+
   /// 是否在启动时执行数据迁移
   final bool runMigrations;
 
@@ -29,6 +41,9 @@ class RuntimeConfig {
     this.gatewayPort = ApiConfig.defaultPort,
     this.gatewayExposeLan = true,
     this.startEmbeddings,
+    this.startHarness = false,
+    this.harnessPort = ApiConfig.defaultHarnessPort,
+    this.harnessNodeBin,
     this.runMigrations = true,
     this.cleanupOrphanedProcesses = true,
     this.autoRunModels = false,
