@@ -23,6 +23,10 @@ class RuntimeConfig {
   /// Harness sidecar 使用的 Node.js 路径（供 DeepSeek 引擎使用）
   final String? harnessNodeBin;
 
+  /// AgentOS Admin API loopback URL, made available only to the Harness
+  /// process for trusted system-to-App OpenTool broker calls.
+  final String? harnessAdminApiUrl;
+
   /// 是否在启动时执行数据迁移
   final bool runMigrations;
 
@@ -44,6 +48,7 @@ class RuntimeConfig {
     this.startHarness = false,
     this.harnessPort = ApiConfig.defaultHarnessPort,
     this.harnessNodeBin,
+    this.harnessAdminApiUrl,
     this.runMigrations = true,
     this.cleanupOrphanedProcesses = true,
     this.autoRunModels = false,

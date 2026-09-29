@@ -66,6 +66,7 @@ class HarnessServerService {
   static const int defaultPort = 9538;
 
   final String _internalBearerToken = _createInternalBearerToken();
+  final String _appOpenToolBrokerToken = _createInternalBearerToken();
   final _statusController = StreamController<HarnessServerStatus>.broadcast();
 
   Process? _serverProcess;
@@ -78,6 +79,10 @@ class HarnessServerService {
   /// 该 token 只存在于当前 AgentOS 进程与 sidecar 的环境变量中，不从
   /// AppKit 或公开 SDK 返回。
   String get internalBearerToken => _internalBearerToken;
+
+  /// Dedicated process-only credential used by Harness when it invokes the
+  /// AgentOS App OpenTool broker. It is never sent to a browser or App.
+  String get appOpenToolBrokerToken => _appOpenToolBrokerToken;
 
   Stream<HarnessServerStatus> get statusStream => _statusController.stream;
 
@@ -98,6 +103,7 @@ class HarnessServerService {
     required int gatewayPort,
     String? nodeBin,
     String? agentosBearerToken,
+    String? adminApiUrl,
   }) async {
     if (_disposed) {
       return const HarnessServerStartResult(
@@ -182,6 +188,9 @@ class HarnessServerService {
       'AGENTOS_BUNDLE_ID': 'com.litevar.agentosHarness',
       'OPENAI_BASE_URL': 'http://127.0.0.1:$gatewayPort/modelkit/chat/v1',
       'HARNESS_BEARER_TOKEN': _internalBearerToken,
+      if (adminApiUrl != null && adminApiUrl.isNotEmpty)
+        'AGENTOS_ADMIN_API_URL': adminApiUrl,
+      'AGENTOS_OPENTOOL_BROKER_TOKEN': _appOpenToolBrokerToken,
       'HARNESS_DB_PATH': path.join(dataDir, 'harness.sqlite'),
       'DATA_DIR': dataDir,
       if (nodeBin != null && nodeBin.trim().isNotEmpty) 'NODE_BIN': nodeBin,

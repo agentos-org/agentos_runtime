@@ -62,6 +62,7 @@ class ServiceSupervisor {
     bool startHarness = false,
     int? harnessPort,
     String? harnessNodeBin,
+    String? harnessAdminApiUrl,
   }) async {
     if (_initialized) return true;
 
@@ -95,6 +96,7 @@ class ServiceSupervisor {
             gatewayPort: gateway.currentPort,
             nodeBin: harnessNodeBin,
             agentosBearerToken: gateway.harnessAgentosToken,
+            adminApiUrl: harnessAdminApiUrl,
           )
           .then((result) {
             if (!result.success) {

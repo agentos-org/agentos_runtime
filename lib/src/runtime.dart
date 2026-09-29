@@ -159,6 +159,7 @@ class AgentOSRuntime {
       startHarness: config.startHarness,
       harnessPort: config.harnessPort,
       harnessNodeBin: config.harnessNodeBin,
+      harnessAdminApiUrl: config.harnessAdminApiUrl,
     );
     if (!ok) {
       final failure = gateway.lastStartFailure;
