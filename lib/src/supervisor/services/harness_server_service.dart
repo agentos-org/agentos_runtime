@@ -326,7 +326,11 @@ class HarnessServerService {
   }
 
   Future<bool> _waitForServerReady(Process process) async {
-    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    // The bundled Harness runtime may spend up to 30 seconds trying its
+    // optional System One service before continuing with its heuristic
+    // fallback. Keep the parent probe alive long enough for the HTTP listener
+    // to start after that fallback is selected.
+    final deadline = DateTime.now().add(const Duration(seconds: 60));
     while (DateTime.now().isBefore(deadline)) {
       if (_serverProcess != process) return false;
       try {
