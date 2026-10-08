@@ -27,6 +27,7 @@ class ModelRecordTypeIds {
   static const int modelCapabilities = 52;
   static const int importedModelRecord = 53;
   static const int remoteModelRecord = 54;
+  static const int appModelRecord = 55;
 }
 
 /// 已导入本地模型的元数据
@@ -166,6 +167,51 @@ class RemoteModelRecord {
     this.temperature,
     this.contextSize,
     this.isDisabled = false,
+  });
+}
+
+/// 第三方应用注册的模型的持久化记录
+///
+/// 与 [RemoteModelRecord] 类似，额外包含注册来源的应用信息（bundleId / appName），
+/// 供模型管理 UI 按"应用模型"独立分类展示。第三方应用通过 ModelKit API 注册模型，
+/// 应用注销时自动清理关联的模型记录。
+class AppModelRecord {
+  final String id;
+  final String name;
+  final String alias;
+  final String description;
+  final ModelTask task;
+  final String provider;
+  final List<Modality> inputModalities;
+  final List<Modality> outputModalities;
+  final ModelCapabilities capabilities;
+  final String? baseUrl;
+  final String? apiKey;
+  final int? contextSize;
+  final bool isDisabled;
+
+  /// 注册此模型的第三方应用 Bundle ID
+  final String appBundleId;
+
+  /// 注册此模型的第三方应用名称（用于 UI 展示）
+  final String appName;
+
+  const AppModelRecord({
+    required this.id,
+    required this.name,
+    this.alias = '',
+    this.description = '',
+    this.task = ModelTask.chat,
+    this.provider = '',
+    this.inputModalities = const [Modality.text],
+    this.outputModalities = const [Modality.text],
+    this.capabilities = const ModelCapabilities(),
+    this.baseUrl,
+    this.apiKey,
+    this.contextSize,
+    this.isDisabled = false,
+    required this.appBundleId,
+    this.appName = '',
   });
 }
 
@@ -502,5 +548,136 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     writer.write(obj.contextSize);
     writer.writeByte(13);
     writer.writeBool(obj.isDisabled);
+  }
+}
+
+class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
+  @override
+  final int typeId = ModelRecordTypeIds.appModelRecord;
+
+  @override
+  AppModelRecord read(BinaryReader reader) {
+    final fieldCount = reader.readByte();
+    String id = '';
+    String name = '';
+    String alias = '';
+    String description = '';
+    ModelTask task = ModelTask.chat;
+    String provider = '';
+    List<Modality> inputModalities = const [Modality.text];
+    List<Modality> outputModalities = const [Modality.text];
+    ModelCapabilities capabilities = const ModelCapabilities();
+    String? baseUrl;
+    String? apiKey;
+    int? contextSize;
+    bool isDisabled = false;
+    String appBundleId = '';
+    String appName = '';
+
+    for (var i = 0; i < fieldCount; i++) {
+      final tag = reader.readByte();
+      switch (tag) {
+        case 0:
+          id = reader.readString();
+          break;
+        case 1:
+          name = reader.readString();
+          break;
+        case 2:
+          alias = reader.readString();
+          break;
+        case 3:
+          description = reader.readString();
+          break;
+        case 4:
+          task = reader.read() as ModelTask;
+          break;
+        case 5:
+          provider = ModelProvider.normalize(reader.readString());
+          break;
+        case 6:
+          inputModalities = (reader.readList()).cast<Modality>();
+          break;
+        case 7:
+          outputModalities = (reader.readList()).cast<Modality>();
+          break;
+        case 8:
+          capabilities = reader.read() as ModelCapabilities;
+          break;
+        case 9:
+          baseUrl = reader.read() as String?;
+          break;
+        case 10:
+          apiKey = reader.read() as String?;
+          break;
+        case 11:
+          contextSize = reader.read() as int?;
+          break;
+        case 12:
+          isDisabled = reader.readBool();
+          break;
+        case 13:
+          appBundleId = reader.readString();
+          break;
+        case 14:
+          appName = reader.readString();
+          break;
+        default:
+          reader.read();
+      }
+    }
+
+    return AppModelRecord(
+      id: id,
+      name: name,
+      alias: alias,
+      description: description,
+      task: task,
+      provider: provider,
+      inputModalities: inputModalities,
+      outputModalities: outputModalities,
+      capabilities: capabilities,
+      baseUrl: baseUrl,
+      apiKey: apiKey,
+      contextSize: contextSize,
+      isDisabled: isDisabled,
+      appBundleId: appBundleId,
+      appName: appName,
+    );
+  }
+
+  @override
+  void write(BinaryWriter writer, AppModelRecord obj) {
+    writer.writeByte(15);
+    writer.writeByte(0);
+    writer.writeString(obj.id);
+    writer.writeByte(1);
+    writer.writeString(obj.name);
+    writer.writeByte(2);
+    writer.writeString(obj.alias);
+    writer.writeByte(3);
+    writer.writeString(obj.description);
+    writer.writeByte(4);
+    writer.write(obj.task);
+    writer.writeByte(5);
+    writer.writeString(ModelProvider.normalize(obj.provider));
+    writer.writeByte(6);
+    writer.writeList(obj.inputModalities);
+    writer.writeByte(7);
+    writer.writeList(obj.outputModalities);
+    writer.writeByte(8);
+    writer.write(obj.capabilities);
+    writer.writeByte(9);
+    writer.write(obj.baseUrl);
+    writer.writeByte(10);
+    writer.write(obj.apiKey);
+    writer.writeByte(11);
+    writer.write(obj.contextSize);
+    writer.writeByte(12);
+    writer.writeBool(obj.isDisabled);
+    writer.writeByte(13);
+    writer.writeString(obj.appBundleId);
+    writer.writeByte(14);
+    writer.writeString(obj.appName);
   }
 }

@@ -293,6 +293,141 @@ class ModelStore {
   }
 
   // ===========================================================================
+  // 第三方应用模型
+  // ===========================================================================
+
+  List<AppModelRecord> _appModels = const [];
+  bool _appModelsLoaded = false;
+
+  /// 第三方应用注册的模型列表
+  List<AppModelRecord> get appModels {
+    _ensureAppModelsLoaded();
+    return _appModels;
+  }
+
+  void _ensureAppModelsLoaded() {
+    if (_appModelsLoaded) return;
+    if (!HiveStorage.isInitialized) return;
+    reloadAppModelsFromStorage();
+  }
+
+  /// 从 Hive 重新加载应用模型
+  void reloadAppModelsFromStorage() {
+    try {
+      _appModels =
+          HiveStorage.appModelsBox.values.toList(growable: false);
+      _appModelsLoaded = true;
+    } catch (e) {
+      _logger.warning('从存储加载应用模型失败: $e');
+    }
+  }
+
+  Future<void> _persistAppModels() async {
+    if (!HiveStorage.isInitialized) return;
+    final box = HiveStorage.appModelsBox;
+    await box.clear();
+    await box.putAll({for (final m in _appModels) m.id: m});
+  }
+
+  /// 由宿主整体同步应用模型
+  Future<void> setAppModels(List<AppModelRecord> models) async {
+    _appModels = List.unmodifiable(models);
+    _appModelsLoaded = true;
+    await _persistAppModels();
+    _notifyRemoteModelsChanged();
+  }
+
+  /// 新增应用模型
+  Future<void> addAppModel(AppModelRecord model) async {
+    _ensureAppModelsLoaded();
+    _appModels = [..._appModels, model];
+    await _persistAppModels();
+    _notifyRemoteModelsChanged();
+  }
+
+  /// 更新应用模型
+  Future<bool> updateAppModel(String id, AppModelRecord updated) async {
+    _ensureAppModelsLoaded();
+    final list = [..._appModels];
+    final index = list.indexWhere((m) => m.id == id);
+    if (index == -1) return false;
+    list[index] = updated;
+    _appModels = list;
+    await _persistAppModels();
+    _notifyRemoteModelsChanged();
+    return true;
+  }
+
+  /// 删除应用模型
+  Future<bool> deleteAppModel(String id) async {
+    _ensureAppModelsLoaded();
+    final list = [..._appModels];
+    final index = list.indexWhere((m) => m.id == id);
+    if (index == -1) return false;
+    list.removeAt(index);
+    _appModels = list;
+    await _persistAppModels();
+    _notifyRemoteModelsChanged();
+    return true;
+  }
+
+  /// 按应用 bundleId 获取模型列表
+  List<AppModelRecord> getAppModelsByBundleId(String bundleId) {
+    _ensureAppModelsLoaded();
+    return _appModels.where((m) => m.appBundleId == bundleId).toList();
+  }
+
+  /// 按应用 bundleId 批量删除模型（应用注销时调用）
+  Future<int> removeAppModelsByBundleId(String bundleId) async {
+    _ensureAppModelsLoaded();
+    final before = _appModels.length;
+    _appModels = _appModels.where((m) => m.appBundleId != bundleId).toList();
+    final removed = before - _appModels.length;
+    if (removed > 0) {
+      await _persistAppModels();
+      _notifyRemoteModelsChanged();
+    }
+    return removed;
+  }
+
+  /// 切换应用模型禁用状态
+  Future<bool> toggleAppModelDisabled(String id) async {
+    _ensureAppModelsLoaded();
+    final list = [..._appModels];
+    final index = list.indexWhere((m) => m.id == id);
+    if (index == -1) return false;
+    final m = list[index];
+    list[index] = AppModelRecord(
+      id: m.id,
+      name: m.name,
+      alias: m.alias,
+      description: m.description,
+      task: m.task,
+      provider: m.provider,
+      inputModalities: m.inputModalities,
+      outputModalities: m.outputModalities,
+      capabilities: m.capabilities,
+      baseUrl: m.baseUrl,
+      apiKey: m.apiKey,
+      contextSize: m.contextSize,
+      isDisabled: !m.isDisabled,
+      appBundleId: m.appBundleId,
+      appName: m.appName,
+    );
+    _appModels = list;
+    await _persistAppModels();
+    _notifyRemoteModelsChanged();
+    return true;
+  }
+
+  /// 清空应用模型
+  void clearAppModels() {
+    _appModels = const [];
+    _appModelsLoaded = true;
+    _notifyRemoteModelsChanged();
+  }
+
+  // ===========================================================================
   // 本地模型：列表
   // ===========================================================================
 

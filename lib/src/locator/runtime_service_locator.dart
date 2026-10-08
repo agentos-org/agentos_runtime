@@ -12,7 +12,7 @@ import '../apps/app_catalog_provider.dart';
 import '../logging/app_logger.dart';
 import '../model/model_provider.dart';
 import '../model/model_repository.dart'
-    show ModelTask, Modality, ModelRepository;
+    show ModelTask, Modality, ModelCapabilities, ModelRepository;
 import '../model/model_store.dart';
 import '../nearby/peer_discovery_service.dart';
 import '../nearby/file_transfer_service.dart';
@@ -34,7 +34,7 @@ import '../supervisor/services/whisper_service.dart';
 /// - 服务端口与状态来自 runtime 受管服务；
 /// - 远端模型来自 [ModelStore]（替代原 GetX ModelManagerController）；
 /// - 应用列表来自 [AppCatalogProvider]（desktop 注入第三方应用，embedding 为空）。
-class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocator {
+class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocator, AppModelStore {
   static final _logger = AppLogger.gateway;
 
   RuntimeServiceLocator({
@@ -1147,6 +1147,11 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       modelList.add(_remoteRecordToLlmModelInfo(remote, isCustom: true));
     }
 
+    // 追加第三方应用注册的模型
+    for (final appModel in store.appModels.where((m) => !m.isDisabled)) {
+      modelList.add(_appRecordToLlmModelInfo(appModel));
+    }
+
     return modelList;
   }
 
@@ -1183,6 +1188,135 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       stream: remote.capabilities.stream,
       toolCall: remote.capabilities.toolCall,
       reasoning: remote.capabilities.reasoning,
+    );
+  }
+
+  LlmModelInfo _appRecordToLlmModelInfo(AppModelRecord app) {
+    final vision = app.inputModalities.contains(Modality.image) ||
+        app.inputModalities.contains(Modality.video);
+    final legacyType = _legacyTypeFor(app.task, vision);
+    return LlmModelInfo(
+      id: app.id,
+      name: app.name,
+      alias: app.alias,
+      provider: ModelProvider.adapter(app.provider),
+      description: app.description,
+      parameters: '',
+      paramsB: 0,
+      quantization: '',
+      sizeGB: 0,
+      minRAMGB: 0,
+      downloadUrl: '',
+      tags: const ['app'],
+      repoId: '',
+      type: legacyType,
+      contextWindowSize: app.contextSize,
+      baseUrl: app.baseUrl,
+      apiKey: app.apiKey,
+      isCustom: false,
+      isAppModel: true,
+      appBundleId: app.appBundleId,
+      task: app.task.name,
+      inputModalities: _modalityValues(app.inputModalities),
+      outputModalities: _modalityValues(app.outputModalities),
+      vision: vision,
+      stream: app.capabilities.stream,
+      toolCall: app.capabilities.toolCall,
+      reasoning: app.capabilities.reasoning,
+    );
+  }
+
+  // ===========================================================================
+  // AppModelStore implementation
+  // ===========================================================================
+
+  @override
+  List<AppModelData> get appModels {
+    final store = ModelStore.instance;
+    return store.appModels.map((m) => AppModelData(
+      id: m.id,
+      name: m.name,
+      alias: m.alias,
+      description: m.description,
+      task: m.task.name,
+      provider: m.provider,
+      inputModalities: _modalityValues(m.inputModalities),
+      outputModalities: _modalityValues(m.outputModalities),
+      stream: m.capabilities.stream,
+      toolCall: m.capabilities.toolCall,
+      reasoning: m.capabilities.reasoning,
+      baseUrl: m.baseUrl,
+      apiKey: m.apiKey,
+      contextSize: m.contextSize,
+      isDisabled: m.isDisabled,
+      appBundleId: m.appBundleId,
+      appName: m.appName,
+    )).toList();
+  }
+
+  @override
+  Future<void> addAppModel(AppModelData model) async {
+    await ModelStore.instance.addAppModel(_appModelDataToRecord(model));
+  }
+
+  @override
+  Future<bool> updateAppModel(String id, AppModelData model) async {
+    return ModelStore.instance.updateAppModel(id, _appModelDataToRecord(model));
+  }
+
+  @override
+  Future<bool> deleteAppModel(String id) async {
+    return ModelStore.instance.deleteAppModel(id);
+  }
+
+  @override
+  Future<bool> toggleAppModelDisabled(String id) async {
+    return ModelStore.instance.toggleAppModelDisabled(id);
+  }
+
+  @override
+  Future<int> removeAppModelsByBundleId(String bundleId) async {
+    return ModelStore.instance.removeAppModelsByBundleId(bundleId);
+  }
+
+  AppModelRecord _appModelDataToRecord(AppModelData data) {
+    ModelTask task = ModelTask.chat;
+    for (final t in ModelTask.values) {
+      if (t.name == data.task) {
+        task = t;
+        break;
+      }
+    }
+
+    List<Modality> parseModalities(List<String> wire) {
+      if (wire.isEmpty) return const [Modality.text];
+      final parsed = wire
+          .map(Modality.fromString)
+          .whereType<Modality>()
+          .toList(growable: false);
+      return parsed.isEmpty ? const [Modality.text] : parsed;
+    }
+
+    return AppModelRecord(
+      id: data.id,
+      name: data.name,
+      alias: data.alias,
+      description: data.description,
+      task: task,
+      provider: data.provider,
+      inputModalities: parseModalities(data.inputModalities),
+      outputModalities: parseModalities(data.outputModalities),
+      capabilities: ModelCapabilities(
+        stream: data.stream,
+        toolCall: data.toolCall,
+        reasoning: data.reasoning,
+      ),
+      baseUrl: data.baseUrl,
+      apiKey: data.apiKey,
+      contextSize: data.contextSize,
+      isDisabled: data.isDisabled,
+      appBundleId: data.appBundleId,
+      appName: data.appName,
     );
   }
 

@@ -36,6 +36,7 @@ class HiveStorage {
   static const String boxModelContextSizes = 'agentos.model_context_sizes';
   static const String boxCustomRemoteModels = 'agentos.custom_remote_models';
   static const String boxRemoteModelsCache = 'agentos.remote_models_cache';
+  static const String boxAppModels = 'agentos.app_models';
 
   static const String boxModelManagerSettings =
       'agentos.model_manager_settings';
@@ -77,6 +78,7 @@ class HiveStorage {
       Hive.openBox<int>(boxModelContextSizes),
       Hive.openBox<RemoteModelRecord>(boxCustomRemoteModels),
       Hive.openBox<RemoteModelRecord>(boxRemoteModelsCache),
+      Hive.openBox<AppModelRecord>(boxAppModels),
       Hive.openBox<dynamic>(boxModelManagerSettings),
       Hive.openBox<String>(boxProcessRegistry),
       Hive.openBox<dynamic>(boxOpentoolBuiltinState),
@@ -103,6 +105,7 @@ class HiveStorage {
     reg<ModelCapabilities>(ModelCapabilitiesAdapter());
     reg<ImportedModelRecord>(ImportedModelRecordAdapter());
     reg<RemoteModelRecord>(RemoteModelRecordAdapter());
+    reg<AppModelRecord>(AppModelRecordAdapter());
   }
 
   /// 关闭所有 Box（应用退出时可调用；不强制）
@@ -133,6 +136,11 @@ class HiveStorage {
   static Box<RemoteModelRecord> get remoteModelsCacheBox {
     _ensureInitialized();
     return Hive.box<RemoteModelRecord>(boxRemoteModelsCache);
+  }
+
+  static Box<AppModelRecord> get appModelsBox {
+    _ensureInitialized();
+    return Hive.box<AppModelRecord>(boxAppModels);
   }
 
   static Box<dynamic> get modelManagerSettingsBox {
