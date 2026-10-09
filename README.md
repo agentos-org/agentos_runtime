@@ -137,7 +137,7 @@ await runtime.stop();
 | 0 | Data migration (initializes Hive internally) | `runMigrations` |
 | 1 | Cleanup leftover / orphaned processes | `cleanupOrphanedProcesses` |
 | 2 | Initialize the API Gateway (boots the Kernel) | `gatewayPort` / `gatewayExposeLan` |
-| 3 | Start managed services (Gateway + backend services) | `startEmbeddings` |
+| 3 | Start managed services (Gateway + HarnessKit + backend services) | `startHarness` / `startEmbeddings` |
 | 4 | Load the remote-model cache | — |
 | 5 | Model auto-run (optional) | `autoRunModels` |
 
@@ -147,6 +147,7 @@ await runtime.stop();
 | --- | --- | --- |
 | `gatewayPort` | `8888` | Gateway listening port |
 | `gatewayExposeLan` | `true` | Expose to the LAN (`false` listens on `127.0.0.1` only) |
+| `startHarness` | `true` | Start the host-managed HarnessKit service |
 | `startEmbeddings` | `null` | Start embeddings; `null` decides by profile (desktop on, embedded off) |
 | `runMigrations` | `true` | Run versioned data migration on startup |
 | `cleanupOrphanedProcesses` | `true` | Clean up orphaned processes on startup |
@@ -177,7 +178,8 @@ await runtime.stop();
 1. **API Gateway** (`GatewayHost`) — failure (port taken) fails the whole startup
 2. **Agent Server** (liteagent server)
 3. **OpenTool Daemon**
-4. **Embedding service** (started asynchronously; non-core dependency; can be disabled by profile)
+4. **HarnessKit** (one host-managed process and runtime shared by the built-in Harness and opted-in process Apps)
+5. **Embedding service** (started asynchronously; non-core dependency; can be disabled by profile)
 
 Local model services started on demand (`llama` / `whisper` / `tts`) are driven by `ModelStore` and reclaimed uniformly on shutdown.
 

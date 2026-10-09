@@ -50,11 +50,12 @@ class _HarnessBundle {
   final String rootPath;
 }
 
-/// Built-in Harness WebApp 的受管 HTTP sidecar。
+/// AgentOS-managed HarnessKit runtime.
 ///
-/// Harness 本身仍是独立 Dart 项目，AgentOS 只管理其编译后的 bundle、
-/// 注入运行时环境，并通过 Gateway 的 HarnessKit 路由代理请求。sidecar
-/// 只绑定 loopback，因此不会额外暴露一个面向局域网的公开服务。
+/// AgentOS owns one host-wide Harness process and database. The built-in
+/// Harness and opted-in process Apps are routed to it by the Gateway; App
+/// backends never implement the HarnessKit HTTP contract. The sidecar binds
+/// loopback only.
 class HarnessServerService {
   static HarnessServerService? _instance;
   static HarnessServerService get instance =>
@@ -64,9 +65,11 @@ class HarnessServerService {
 
   static final Logger _logger = AppLogger.harnessServer;
   static const int defaultPort = 9538;
+  static const String defaultBundleId = 'com.litevar.agentosHarness';
+  static final String _sharedAppOpenToolBrokerToken =
+      _createInternalBearerToken();
 
   final String _internalBearerToken = _createInternalBearerToken();
-  final String _appOpenToolBrokerToken = _createInternalBearerToken();
   final _statusController = StreamController<HarnessServerStatus>.broadcast();
 
   Process? _serverProcess;
@@ -80,9 +83,9 @@ class HarnessServerService {
   /// AppKit 或公开 SDK 返回。
   String get internalBearerToken => _internalBearerToken;
 
-  /// Dedicated process-only credential used by Harness when it invokes the
-  /// AgentOS App OpenTool broker. It is never sent to a browser or App.
-  String get appOpenToolBrokerToken => _appOpenToolBrokerToken;
+  /// Process-only credential used by the built-in Harness to invoke the
+  /// AgentOS App OpenTool broker.
+  String get appOpenToolBrokerToken => _sharedAppOpenToolBrokerToken;
 
   Stream<HarnessServerStatus> get statusStream => _statusController.stream;
 
@@ -104,6 +107,7 @@ class HarnessServerService {
     String? nodeBin,
     String? agentosBearerToken,
     String? adminApiUrl,
+    bool toolkitEnabled = true,
   }) async {
     if (_disposed) {
       return const HarnessServerStartResult(
@@ -161,10 +165,11 @@ class HarnessServerService {
         ? RuntimeEnv.dataDir
         : path.join(Directory.current.path, '.agentos', 'data');
     final dataDir = path.join(dataRoot, 'harness');
+    const logName = 'harness_server';
     final logDir = RuntimeEnv.isBound
-        ? (RuntimeEnv.serviceLogDir('harness_server') ??
-              path.join(dataRoot, 'logs', 'harness_server'))
-        : path.join(dataRoot, 'logs', 'harness_server');
+        ? (RuntimeEnv.serviceLogDir(logName) ??
+              path.join(dataRoot, 'logs', logName))
+        : path.join(dataRoot, 'logs', logName);
     await Directory(dataDir).create(recursive: true);
     await Directory(logDir).create(recursive: true);
 
@@ -181,16 +186,23 @@ class HarnessServerService {
       'HARNESS_HOST': '127.0.0.1',
       'HARNESS_PORT': '$_currentPort',
       'HARNESS_BACKEND': 'agentos',
+      'HARNESS_TOOLKIT_ENABLED': toolkitEnabled ? 'true' : 'false',
+      'HARNESS_WORKER_ID': 'agentos:$defaultBundleId',
       'HARNESS_STATIC_ROOT': '',
-      'AGENTOS_API_URL': 'http://127.0.0.1:$gatewayPort',
+      // Older bundled Harness servers do not understand
+      // HARNESS_TOOLKIT_ENABLED. Give those binaries a closed loopback URL so
+      // their optional ToolKit discovery degrades to an empty catalog.
+      'AGENTOS_API_URL': toolkitEnabled
+          ? 'http://127.0.0.1:$gatewayPort'
+          : 'http://127.0.0.1:1',
       if (agentosBearerToken != null && agentosBearerToken.isNotEmpty)
         'AGENTOS_BEARER_TOKEN': agentosBearerToken,
-      'AGENTOS_BUNDLE_ID': 'com.litevar.agentosHarness',
+      'AGENTOS_BUNDLE_ID': defaultBundleId,
       'OPENAI_BASE_URL': 'http://127.0.0.1:$gatewayPort/modelkit/chat/v1',
       'HARNESS_BEARER_TOKEN': _internalBearerToken,
       if (adminApiUrl != null && adminApiUrl.isNotEmpty)
         'AGENTOS_ADMIN_API_URL': adminApiUrl,
-      'AGENTOS_OPENTOOL_BROKER_TOKEN': _appOpenToolBrokerToken,
+      'AGENTOS_OPENTOOL_BROKER_TOKEN': _sharedAppOpenToolBrokerToken,
       'HARNESS_DB_PATH': path.join(dataDir, 'harness.sqlite'),
       'DATA_DIR': dataDir,
       if (nodeBin != null && nodeBin.trim().isNotEmpty) 'NODE_BIN': nodeBin,

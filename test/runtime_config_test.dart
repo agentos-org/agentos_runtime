@@ -2,9 +2,9 @@ import 'package:agentos_runtime/agentos_runtime.dart';
 import 'package:test/test.dart';
 
 void main() {
-  test('Harness sidecar remains opt-in for shared runtime consumers', () {
+  test('Harness sidecar starts by default with the shared runtime', () {
     const defaults = RuntimeConfig();
-    expect(defaults.startHarness, isFalse);
+    expect(defaults.startHarness, isTrue);
     expect(defaults.harnessPort, ApiConfig.defaultHarnessPort);
 
     const enabled = RuntimeConfig(

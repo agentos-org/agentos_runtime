@@ -59,7 +59,7 @@ class ServiceSupervisor {
   /// [startEmbeddings] 为 false 时不启动 embeddings（嵌入式低资源档位可关闭）。
   Future<bool> initialize({
     bool? startEmbeddings,
-    bool startHarness = false,
+    bool startHarness = true,
     int? harnessPort,
     String? harnessNodeBin,
     String? harnessAdminApiUrl,
@@ -87,8 +87,8 @@ class ServiceSupervisor {
     // 3. 启动 OpenTool Daemon
     opentoolDaemon.startDaemon();
 
-    // 4. Harness 是当前 AgentOS 内置 WebApp 的可选 sidecar。它不进入
-    // RuntimeServiceLocator，避免改变其它 runtime 宿主的公开服务契约。
+    // 4. 启动宿主唯一的 HarnessKit runtime。声明 HarnessKit 的 process
+    // App 由 Gateway 路由到该进程；App 本身不提供 Harness HTTP API。
     if (startHarness) {
       harnessServer
           .startServer(

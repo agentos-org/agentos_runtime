@@ -148,16 +148,72 @@ class GatewayHost {
   /// This is intentionally not part of the public service locator contract.
   String? get harnessAgentosToken => _harnessAgentosToken;
 
+  /// Bundle IDs currently authorized to use HarnessKit through this host.
+  Set<String> get harnessKitBundles => <String>{
+    ..._harnessKitClientRegistry.registeredBundleIds,
+    ..._harnessKitAppToolkits.keys,
+    if (_enableHarness) defaultHarnessKitBundleId,
+  };
+
+  /// Authorizes an opted-in App to use the shared HarnessKit runtime.
+  ///
+  /// This registers an App identity only; it does not start another process.
+  void registerHarnessKitApp(String bundleId, {bool toolkitEnabled = true}) {
+    _validateHarnessKitBundleId(bundleId);
+    if (bundleId == defaultHarnessKitBundleId) return;
+    _harnessKitAppToolkits[bundleId] = toolkitEnabled;
+  }
+
+  /// Revokes an App's access to the shared HarnessKit runtime.
+  void unregisterHarnessKitApp(String bundleId) {
+    _harnessKitAppToolkits.remove(bundleId);
+  }
+
+  void _validateHarnessKitBundleId(String bundleId) {
+    if (bundleId.trim() != bundleId ||
+        !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$').hasMatch(bundleId)) {
+      throw ArgumentError.value(
+        bundleId,
+        'bundleId',
+        'is not a safe bundle ID',
+      );
+    }
+  }
+
+  /// Registers an explicit client override for custom Gateway hosts.
+  /// AgentOS-managed Apps use [registerHarnessKitApp] and share the host
+  /// runtime instead.
+  void registerHarnessKitClient({
+    required String bundleId,
+    required HarnessKitClient client,
+  }) {
+    if (_enableHarness && bundleId.trim() == defaultHarnessKitBundleId) {
+      throw StateError(
+        'The built-in Harness bundle is already served by its managed sidecar',
+      );
+    }
+    _harnessKitClientRegistry.register(bundleId, client);
+  }
+
+  /// Unregisters one runtime override. The caller owns closing the client and
+  /// stopping its runtime.
+  HarnessKitClient? unregisterHarnessKitClient(String bundleId) =>
+      _harnessKitClientRegistry.unregister(bundleId);
+
   /// Kernel 数据存储根目录（绝对路径）
   String? _dataPath;
 
   /// 应用目录提供方
   AppCatalogProvider _appCatalog = const EmptyAppCatalog();
 
-  /// 是否挂载当前 AgentOS 内置 Harness WebApp 的 Gateway 代理。
+  /// 是否启动并挂载宿主唯一的 HarnessKit sidecar。
   bool _enableHarness = false;
   int _harnessPort = ApiConfig.defaultHarnessPort;
   String? _harnessAgentosToken;
+  HarnessKitClient? _managedHarnessKitClient;
+  final HarnessKitClientRegistry _harnessKitClientRegistry =
+      HarnessKitClientRegistry();
+  final Map<String, bool> _harnessKitAppToolkits = <String, bool>{};
 
   /// 初始化网关服务
   ///
@@ -166,19 +222,27 @@ class GatewayHost {
   /// 避免 Release 模式下因 CWD 不可写导致 Gateway 启动失败。
   /// [appCatalog] 应用目录提供方（desktop 注入第三方应用，embedding 留空）。
   /// [exposeLan] 是否对局域网开放（false 时仅监听 127.0.0.1）。
-  /// [enableHarness] 是否挂载仅供内置 Harness WebApp 使用的 HarnessKit。
-  /// [harnessPort] Harness sidecar 的 loopback 端口。
+  /// [enableHarness] 是否启动并挂载内置 HarnessKit runtime。
+  /// [harnessPort] 内置 HarnessKit sidecar 的 loopback 端口。
+  /// 声明 HarnessKit 的安装型 App 只注册调用身份，并复用同一个 sidecar。
   void initialize({
     int? port,
     String? dataPath,
     AppCatalogProvider? appCatalog,
     bool exposeLan = true,
-    bool enableHarness = false,
+    bool enableHarness = true,
     int? harnessPort,
     NotifyKitService? notifyKitService,
   }) {
     if (_isInitialized) {
       return;
+    }
+
+    if (enableHarness &&
+        _harnessKitClientRegistry.resolve(defaultHarnessKitBundleId) != null) {
+      throw StateError(
+        'The built-in Harness bundle already has a registered sidecar',
+      );
     }
 
     _appCatalog = appCatalog ?? const EmptyAppCatalog();
@@ -258,6 +322,13 @@ class GatewayHost {
       _bootstrapResult = bootstrapResult;
       final kernelFuture = Future.value(bootstrapResult.kernelService);
       final liteAgentSdk = bootstrapResult.liteAgentSdk;
+      final harnessKitClient = _enableHarness
+          ? (_managedHarnessKitClient ??= HarnessKitClient(
+              baseUri: Uri.parse(ApiConfig.getInternalUrl(_harnessPort)),
+              internalBearerToken:
+                  HarnessServerService.instance.internalBearerToken,
+            ))
+          : null;
 
       // 创建请求处理器
       final handler = createGatewayHandler(
@@ -267,13 +338,9 @@ class GatewayHost {
         enableLogging: true,
         enableCors: true,
         gatewayPort: _port,
-        harnessKitClient: _enableHarness
-            ? HarnessKitClient(
-                baseUri: Uri.parse(ApiConfig.getInternalUrl(_harnessPort)),
-                internalBearerToken:
-                    HarnessServerService.instance.internalBearerToken,
-              )
-            : null,
+        harnessKitClient: harnessKitClient,
+        harnessKitClientRegistry: _harnessKitClientRegistry,
+        harnessKitAppToolkits: _harnessKitAppToolkits,
         onAuthKitReady: (service) {
           _authKitService = service;
         },
@@ -376,6 +443,8 @@ class GatewayHost {
       await _server!.close(force: true);
       _server = null;
     }
+    _managedHarnessKitClient?.close(force: true);
+    _managedHarnessKitClient = null;
 
     // Gateway 每次 start 会新建 bridge，宿主需在重启后重新注册处理器
     _authKitBridge?.unregisterHandler();
