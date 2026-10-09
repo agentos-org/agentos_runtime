@@ -7,6 +7,7 @@ import '../logging/app_logger.dart';
 import 'process_registry.dart';
 import 'services/agent_server_service.dart';
 import 'services/embedding_service.dart';
+import 'services/harness_server_service.dart';
 import 'services/llama_service.dart';
 import 'services/opentool_daemon_service.dart';
 import 'services/tts_service.dart';
@@ -40,6 +41,9 @@ class ServiceSupervisor {
   /// API Gateway 实例
   GatewayHost get gateway => GatewayHost.instance;
 
+  /// Harness sidecar 实例
+  HarnessServerService get harnessServer => HarnessServerService.instance;
+
   /// LLM 服务实例
   LlamaService get llamaService => LlamaService.instance;
 
@@ -53,7 +57,13 @@ class ServiceSupervisor {
   ///
   /// 返回 true 表示全部成功，false 表示 Gateway 端口被占用启动失败。
   /// [startEmbeddings] 为 false 时不启动 embeddings（嵌入式低资源档位可关闭）。
-  Future<bool> initialize({bool? startEmbeddings}) async {
+  Future<bool> initialize({
+    bool? startEmbeddings,
+    bool startHarness = true,
+    int? harnessPort,
+    String? harnessNodeBin,
+    String? harnessAdminApiUrl,
+  }) async {
     if (_initialized) return true;
 
     final embeddingsEnabled =
@@ -77,7 +87,25 @@ class ServiceSupervisor {
     // 3. 启动 OpenTool Daemon
     opentoolDaemon.startDaemon();
 
-    // 4. 异步启动 Embedding 服务（不阻塞主程序，因为它启动较慢且非核心依赖）
+    // 4. 启动宿主唯一的 HarnessKit runtime。声明 HarnessKit 的 process
+    // App 由 Gateway 路由到该进程；App 本身不提供 Harness HTTP API。
+    if (startHarness) {
+      harnessServer
+          .startServer(
+            port: harnessPort,
+            gatewayPort: gateway.currentPort,
+            nodeBin: harnessNodeBin,
+            agentosBearerToken: gateway.harnessAgentosToken,
+            adminApiUrl: harnessAdminApiUrl,
+          )
+          .then((result) {
+            if (!result.success) {
+              _logger.warning('Harness 服务启动失败: ${result.error}');
+            }
+          });
+    }
+
+    // 5. 异步启动 Embedding 服务（不阻塞主程序，因为它启动较慢且非核心依赖）
     if (embeddingsEnabled) {
       // ignore: unawaited_futures
       embeddingService.startService().then((result) {
@@ -106,6 +134,7 @@ class ServiceSupervisor {
 
     // 3. 停止后端服务
     await embeddingService.stopService();
+    await harnessServer.stopServer();
     await opentoolDaemon.stopDaemon();
     await agentServer.stopServer();
 
@@ -116,6 +145,7 @@ class ServiceSupervisor {
   Future<void> dispose() async {
     await gateway.dispose();
     embeddingService.dispose();
+    await harnessServer.dispose();
     opentoolDaemon.dispose();
     agentServer.dispose();
     llamaService.dispose();

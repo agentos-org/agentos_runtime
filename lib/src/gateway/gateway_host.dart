@@ -12,15 +12,11 @@ import '../apps/app_catalog_provider.dart';
 import '../locator/runtime_service_locator.dart';
 import '../logging/app_logger.dart';
 import '../model/model_store.dart';
+import '../supervisor/services/harness_server_service.dart';
 import 'kernel_service_sync_coordinator.dart';
 
 /// Gateway 服务器状态
-enum GatewayServerState {
-  stopped,
-  starting,
-  running,
-  error,
-}
+enum GatewayServerState { stopped, starting, running, error }
 
 /// Gateway 服务器状态信息
 class GatewayServerStatus {
@@ -52,7 +48,8 @@ class GatewayStartFailure {
   const GatewayStartFailure(this.kind, [this.error]);
 
   @override
-  String toString() => 'GatewayStartFailure(${kind.name}'
+  String toString() =>
+      'GatewayStartFailure(${kind.name}'
       '${error != null ? ", $error" : ""})';
 }
 
@@ -84,6 +81,9 @@ class GatewayHost {
 
   /// App authorization delivery bridge (available after start)
   AuthKitBridge? _authKitBridge;
+
+  /// Shared NotifyKit center. Available after [initialize].
+  NotifyKitService? _notifyKitService;
 
   /// 服务定位器
   late final RuntimeServiceLocator _serviceLocator;
@@ -142,11 +142,78 @@ class GatewayHost {
   /// 否则 SDK 投递会得到 `desktop_not_ready`。
   AuthKitBridge? get authKitBridge => _authKitBridge;
 
+  NotifyKitService? get notifyKitService => _notifyKitService;
+
+  /// Internal AppKit token used by the Harness sidecar to call ToolKit.
+  /// This is intentionally not part of the public service locator contract.
+  String? get harnessAgentosToken => _harnessAgentosToken;
+
+  /// Bundle IDs currently authorized to use HarnessKit through this host.
+  Set<String> get harnessKitBundles => <String>{
+    ..._harnessKitClientRegistry.registeredBundleIds,
+    ..._harnessKitAppToolkits.keys,
+    if (_enableHarness) defaultHarnessKitBundleId,
+  };
+
+  /// Authorizes an opted-in App to use the shared HarnessKit runtime.
+  ///
+  /// This registers an App identity only; it does not start another process.
+  void registerHarnessKitApp(String bundleId, {bool toolkitEnabled = true}) {
+    _validateHarnessKitBundleId(bundleId);
+    if (bundleId == defaultHarnessKitBundleId) return;
+    _harnessKitAppToolkits[bundleId] = toolkitEnabled;
+  }
+
+  /// Revokes an App's access to the shared HarnessKit runtime.
+  void unregisterHarnessKitApp(String bundleId) {
+    _harnessKitAppToolkits.remove(bundleId);
+  }
+
+  void _validateHarnessKitBundleId(String bundleId) {
+    if (bundleId.trim() != bundleId ||
+        !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$').hasMatch(bundleId)) {
+      throw ArgumentError.value(
+        bundleId,
+        'bundleId',
+        'is not a safe bundle ID',
+      );
+    }
+  }
+
+  /// Registers an explicit client override for custom Gateway hosts.
+  /// AgentOS-managed Apps use [registerHarnessKitApp] and share the host
+  /// runtime instead.
+  void registerHarnessKitClient({
+    required String bundleId,
+    required HarnessKitClient client,
+  }) {
+    if (_enableHarness && bundleId.trim() == defaultHarnessKitBundleId) {
+      throw StateError(
+        'The built-in Harness bundle is already served by its managed sidecar',
+      );
+    }
+    _harnessKitClientRegistry.register(bundleId, client);
+  }
+
+  /// Unregisters one runtime override. The caller owns closing the client and
+  /// stopping its runtime.
+  HarnessKitClient? unregisterHarnessKitClient(String bundleId) =>
+      _harnessKitClientRegistry.unregister(bundleId);
+
   /// Kernel 数据存储根目录（绝对路径）
   String? _dataPath;
 
   /// 应用目录提供方
   AppCatalogProvider _appCatalog = const EmptyAppCatalog();
+
+  /// 是否启动并挂载宿主唯一的 HarnessKit sidecar。
+  bool _enableHarness = false;
+  int _harnessPort = ApiConfig.defaultHarnessPort;
+  String? _harnessAgentosToken;
+  HarnessKitClient? _managedHarnessKitClient;
+  final HarnessKitClientRegistry _harnessKitClientRegistry =
+      HarnessKitClientRegistry();
+  final Map<String, bool> _harnessKitAppToolkits = <String, bool>{};
 
   /// 初始化网关服务
   ///
@@ -155,22 +222,40 @@ class GatewayHost {
   /// 避免 Release 模式下因 CWD 不可写导致 Gateway 启动失败。
   /// [appCatalog] 应用目录提供方（desktop 注入第三方应用，embedding 留空）。
   /// [exposeLan] 是否对局域网开放（false 时仅监听 127.0.0.1）。
+  /// [enableHarness] 是否启动并挂载内置 HarnessKit runtime。
+  /// [harnessPort] 内置 HarnessKit sidecar 的 loopback 端口。
+  /// 声明 HarnessKit 的安装型 App 只注册调用身份，并复用同一个 sidecar。
   void initialize({
     int? port,
     String? dataPath,
     AppCatalogProvider? appCatalog,
     bool exposeLan = true,
+    bool enableHarness = true,
+    int? harnessPort,
+    NotifyKitService? notifyKitService,
   }) {
     if (_isInitialized) {
       return;
+    }
+
+    if (enableHarness &&
+        _harnessKitClientRegistry.resolve(defaultHarnessKitBundleId) != null) {
+      throw StateError(
+        'The built-in Harness bundle already has a registered sidecar',
+      );
     }
 
     _appCatalog = appCatalog ?? const EmptyAppCatalog();
     _serviceLocator = RuntimeServiceLocator(appCatalog: _appCatalog);
     _port = port ?? ApiConfig.defaultPort;
     _dataPath = dataPath;
-    _bindAddress =
-        exposeLan ? InternetAddress.anyIPv4 : InternetAddress.loopbackIPv4;
+    _enableHarness = enableHarness;
+    _harnessPort = harnessPort ?? ApiConfig.defaultHarnessPort;
+    _notifyKitService = notifyKitService ?? NotifyKitService();
+    _harnessAgentosToken = null;
+    _bindAddress = exposeLan
+        ? InternetAddress.anyIPv4
+        : InternetAddress.loopbackIPv4;
 
     final runtimeConfig = _buildRuntimeConfig();
     _bootstrapFuture = KernelBootstrap.createKernel(
@@ -206,10 +291,12 @@ class GatewayHost {
 
     lastStartFailure = null;
 
-    _statusController.add(const GatewayServerStatus(
-      state: GatewayServerState.starting,
-      message: 'starting API Gateway...',
-    ));
+    _statusController.add(
+      const GatewayServerStatus(
+        state: GatewayServerState.starting,
+        message: 'starting API Gateway...',
+      ),
+    );
 
     try {
       // 启动前先清理端口占用（处理旧实例隐藏在后台的情况）
@@ -219,12 +306,15 @@ class GatewayHost {
       // 检查端口是否可用（含二次重试）
       final portAvailable = await _checkPortAvailable(_port);
       if (!portAvailable) {
-        lastStartFailure =
-            const GatewayStartFailure(GatewayStartFailureKind.portInUse);
-        _statusController.add(GatewayServerStatus(
-          state: GatewayServerState.error,
-          message: 'port $_port already in use',
-        ));
+        lastStartFailure = const GatewayStartFailure(
+          GatewayStartFailureKind.portInUse,
+        );
+        _statusController.add(
+          GatewayServerStatus(
+            state: GatewayServerState.error,
+            message: 'port $_port already in use',
+          ),
+        );
         return false;
       }
 
@@ -232,6 +322,13 @@ class GatewayHost {
       _bootstrapResult = bootstrapResult;
       final kernelFuture = Future.value(bootstrapResult.kernelService);
       final liteAgentSdk = bootstrapResult.liteAgentSdk;
+      final harnessKitClient = _enableHarness
+          ? (_managedHarnessKitClient ??= HarnessKitClient(
+              baseUri: Uri.parse(ApiConfig.getInternalUrl(_harnessPort)),
+              internalBearerToken:
+                  HarnessServerService.instance.internalBearerToken,
+            ))
+          : null;
 
       // 创建请求处理器
       final handler = createGatewayHandler(
@@ -241,20 +338,26 @@ class GatewayHost {
         enableLogging: true,
         enableCors: true,
         gatewayPort: _port,
+        harnessKitClient: harnessKitClient,
+        harnessKitClientRegistry: _harnessKitClientRegistry,
+        harnessKitAppToolkits: _harnessKitAppToolkits,
         onAuthKitReady: (service) {
           _authKitService = service;
         },
         onAuthKitBridgeReady: (bridge) {
           _authKitBridge = bridge;
         },
+        onHarnessKitReady: (token) {
+          _harnessAgentosToken = token;
+        },
+        notifyKitService: _notifyKitService,
+        onNotifyKitReady: (service) {
+          _notifyKitService = service;
+        },
       );
 
       // 启动服务器
-      _server = await shelf_io.serve(
-        handler,
-        _bindAddress,
-        _port,
-      );
+      _server = await shelf_io.serve(handler, _bindAddress, _port);
 
       _isRunning = true;
 
@@ -292,11 +395,13 @@ class GatewayHost {
         );
       }
 
-      _statusController.add(GatewayServerStatus(
-        state: GatewayServerState.running,
-        message: 'API Gateway started',
-        port: _port,
-      ));
+      _statusController.add(
+        GatewayServerStatus(
+          state: GatewayServerState.running,
+          message: 'API Gateway started',
+          port: _port,
+        ),
+      );
 
       _logger.info('API Gateway 已启动，端口: $_port');
       return true;
@@ -304,12 +409,16 @@ class GatewayHost {
       // 端口检测已通过，此处异常属于核心服务初始化失败
       // （如 SQLite 原生库加载失败、数据目录不可写、shelf 绑定异常等），
       // 不应被上层误报为"端口被占用"。
-      lastStartFailure =
-          GatewayStartFailure(GatewayStartFailureKind.coreInitError, e);
-      _statusController.add(GatewayServerStatus(
-        state: GatewayServerState.error,
-        message: 'start failed: $e',
-      ));
+      lastStartFailure = GatewayStartFailure(
+        GatewayStartFailureKind.coreInitError,
+        e,
+      );
+      _statusController.add(
+        GatewayServerStatus(
+          state: GatewayServerState.error,
+          message: 'start failed: $e',
+        ),
+      );
       _logger.severe('API Gateway 启动失败（核心服务初始化错误）: $e');
       return false;
     }
@@ -334,18 +443,23 @@ class GatewayHost {
       await _server!.close(force: true);
       _server = null;
     }
+    _managedHarnessKitClient?.close(force: true);
+    _managedHarnessKitClient = null;
 
     // Gateway 每次 start 会新建 bridge，宿主需在重启后重新注册处理器
     _authKitBridge?.unregisterHandler();
     _authKitBridge = null;
+    _harnessAgentosToken = null;
 
     _bootstrapResult = null;
     _isRunning = false;
 
-    _statusController.add(const GatewayServerStatus(
-      state: GatewayServerState.stopped,
-      message: 'API Gateway stopped',
-    ));
+    _statusController.add(
+      const GatewayServerStatus(
+        state: GatewayServerState.stopped,
+        message: 'API Gateway stopped',
+      ),
+    );
 
     _logger.info('API Gateway 已停止');
   }
@@ -364,9 +478,7 @@ class GatewayHost {
 
   void _ensureInitialized() {
     if (!_isInitialized) {
-      throw StateError(
-        'GatewayHost 未初始化。请先调用 initialize() 方法。',
-      );
+      throw StateError('GatewayHost 未初始化。请先调用 initialize() 方法。');
     }
   }
 
@@ -455,11 +567,13 @@ class GatewayHost {
     if (kernelService == null) return;
 
     _appCatalogSub = _appCatalog.changes.listen((_) {
-      _syncAppPresetsToKernel(bootstrapResult, source: 'App 列表变更').then((_) {
-        _logger.info('App 列表变更已同步到 Kernel');
-      }).catchError((e) {
-        _logger.warning('同步 App 列表到 Kernel 失败: $e');
-      });
+      _syncAppPresetsToKernel(bootstrapResult, source: 'App 列表变更')
+          .then((_) {
+            _logger.info('App 列表变更已同步到 Kernel');
+          })
+          .catchError((e) {
+            _logger.warning('同步 App 列表到 Kernel 失败: $e');
+          });
     });
   }
 
@@ -481,9 +595,7 @@ class GatewayHost {
       'hasExistingSubscription=${_serviceStatusSub != null}',
     );
     _serviceStatusSub = _serviceLocator.serviceStatusStream.listen((event) {
-      _logger.info(
-        'Gateway received service status event: $event',
-      );
+      _logger.info('Gateway received service status event: $event');
       if (event.state == ServiceState.running ||
           event.state == ServiceState.stopped) {
         unawaited(
@@ -503,9 +615,7 @@ class GatewayHost {
     final result = _bootstrapResult;
     final coordinator = _kernelServiceSyncCoordinator;
     if (result?.kernelService == null || coordinator == null) {
-      _logger.info(
-        '$source 服务状态变更跳过同步: kernelService 尚未可用',
-      );
+      _logger.info('$source 服务状态变更跳过同步: kernelService 尚未可用');
       return Future<void>.value();
     }
     return coordinator.requestSync(source);
@@ -528,16 +638,19 @@ class GatewayHost {
     final apps = await _appCatalog.getAppInfoList();
 
     // 临时注释，等待App转发消息开放后再重新开放
-    final List<PresetOpenSpec> presets = []; // apps.map(_buildAppPresetOpenSpec).toList(growable: false);
+    final List<PresetOpenSpec> presets =
+        []; // apps.map(_buildAppPresetOpenSpec).toList(growable: false);
     await kernelService.setPresetOpenSpecList(presets);
     _logger.info('$source 已同步 ${presets.length} 个 app preset 到 Kernel');
   }
 
   PresetOpenSpec _buildAppPresetOpenSpec(AppInfo app) {
-    final description =
-        app.description.trim().isEmpty ? '无描述' : app.description.trim();
+    final description = app.description.trim().isEmpty
+        ? '无描述'
+        : app.description.trim();
     return PresetOpenSpec(
-      systemPrompt: 'AgentOS app preset\n'
+      systemPrompt:
+          'AgentOS app preset\n'
           'bundleId: ${app.bundleId}\n'
           'name: ${app.name}\n'
           'version: ${app.version}\n'

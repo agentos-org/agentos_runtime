@@ -136,9 +136,48 @@ await runtime.stop();
 | 0 | 数据迁移（内部完成 Hive 初始化） | `runMigrations` |
 | 1 | 清理残留 / 孤儿进程 | `cleanupOrphanedProcesses` |
 | 2 | 初始化 API Gateway（随之引导 Kernel） | `gatewayPort` / `gatewayExposeLan` |
-| 3 | 启动受管服务（Gateway + 后端服务） | `startEmbeddings` |
+| 3 | 启动受管服务（Gateway + HarnessKit + 后端服务） | `startHarness` / `startEmbeddings` |
 | 4 | 加载远端模型缓存 | — |
 | 5 | 模型自动运行（可选） | `autoRunModels` |
+
+## App 使用 HarnessKit
+
+HarnessKit 随 AgentOS Runtime 启动为唯一的 Harness 进程和 runtime。安装型进程 App 在
+`app.json` 中声明 `harnessKit` 且健康检查通过后，AppDaemon 只会把它的 AppKit `bundleId`
+登记到 Gateway；它不会创建新的 Harness 进程。内置 Harness App 和这些接入 App 都通过
+标准 `/harnesskit/*` API 并发访问同一个 runtime 和数据库，Gateway 按已认证的 AppKit
+`bundleId` 隔离外部 App 的线程、运行结果和事件访问；内置 Harness 与侧边栏继续共享默认空间
+中的现有记录。升级前没有记录 App 归属的旧线程保留在默认空间，不会自动迁移到外部 App。
+App 自己不需要实现 Harness HTTP/SSE 服务：
+
+```json
+{
+  "manifestVersion": 1,
+  "architecture": "any",
+  "appType": "process",
+  "bundleId": "com.example.crm",
+  "name": "CRM",
+  "version": "1.0.0",
+  "run": {
+    "type": "process",
+    "entry": "server.js",
+    "port": 8080,
+    "healthCheck": "/health"
+  },
+  "harnessKit": {}
+}
+```
+
+Harness 引擎是宿主级共享状态，只有内置 Harness App 可以通过引擎菜单切换；切换后，所有
+接入 App 后续请求都会进入新引擎，HTTP API 保持不变。请求的 AppKit `bundleId` 会作为 actor
+身份传入 Harness，并用于隔离线程记录。App 可在每次请求中通过 `toolPolicy` 限制工具，并通过
+`llmConfigOverride` 提供该请求的模型配置。宿主唯一 runtime 管理 ToolKit 目录；设置
+`harnessKit.toolkit: false` 会让该 App 的每次运行请求强制使用空的工具 allow-list，开启时
+仍可通过 `toolPolicy` 按请求限制工具。停止或卸载 App 只会撤销其 HarnessKit 访问权限，
+不会停止共享 runtime 或删除共享 Harness 数据。
+
+没有声明 `harnessKit` 的 App 不会自动获得 HarnessKit 访问权限。自定义 AgentOS 宿主仍可通过
+`HarnessKitClientRegistry` 注入自己的 HarnessKit client。
 
 ## 运行配置 `RuntimeConfig`
 
@@ -146,6 +185,7 @@ await runtime.stop();
 | --- | --- | --- |
 | `gatewayPort` | `8888` | Gateway 监听端口 |
 | `gatewayExposeLan` | `true` | 是否对局域网开放（`false` 仅监听 `127.0.0.1`） |
+| `startHarness` | `true` | 是否启动宿主托管的 HarnessKit 服务 |
 | `startEmbeddings` | `null` | 是否启动 embeddings；`null` 时按档位决定（desktop 启动，embedded 不启动） |
 | `runMigrations` | `true` | 启动时是否执行版本数据迁移 |
 | `cleanupOrphanedProcesses` | `true` | 启动时是否清理孤儿进程 |

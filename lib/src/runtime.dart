@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:agentos_api/agentos_api.dart' show NotifyKitService;
 import 'package:agentos_kernel/agentos_kernel.dart' show KernelService;
 import 'package:liteagent_sdk_dart/liteagent_sdk_dart.dart' show LiteAgentSDK;
 import 'package:logging/logging.dart';
@@ -41,6 +42,7 @@ class AgentOSRuntime {
     required this.host,
     required this.config,
     required this.appCatalog,
+    required this.notifyKit,
   });
 
   /// 平台宿主
@@ -51,6 +53,9 @@ class AgentOSRuntime {
 
   /// 应用目录（嵌入式为 EmptyAppCatalog，天然排除第三方应用）
   final AppCatalogProvider appCatalog;
+
+  /// Shared platform notification center used by Runtime, Apps and the Shell.
+  final NotifyKitService notifyKit;
 
   final _eventsController = StreamController<RuntimeEvent>.broadcast();
 
@@ -68,12 +73,14 @@ class AgentOSRuntime {
     required RuntimeHost host,
     RuntimeConfig config = const RuntimeConfig(),
     AppCatalogProvider appCatalog = const EmptyAppCatalog(),
+    NotifyKitService? notifyKit,
   }) async {
     RuntimeEnv.bind(host, legacyDataDirs: config.legacyDataDirs);
     return AgentOSRuntime._(
       host: host,
       config: config,
       appCatalog: appCatalog,
+      notifyKit: notifyKit ?? NotifyKitService(),
     );
   }
 
@@ -117,11 +124,7 @@ class AgentOSRuntime {
       try {
         await _runMigrations();
       } catch (e, st) {
-        _logger.warning(
-          '数据迁移未完全成功，仍以新根启动: ${host.dataDir}',
-          e,
-          st,
-        );
+        _logger.warning('数据迁移未完全成功，仍以新根启动: ${host.dataDir}', e, st);
         await Directory(host.dataDir).create(recursive: true);
         if (!HiveStorage.isInitialized) {
           await HiveStorage.init(host.dataDir);
@@ -144,26 +147,37 @@ class AgentOSRuntime {
       dataPath: host.dataDir,
       appCatalog: appCatalog,
       exposeLan: config.gatewayExposeLan,
+      enableHarness: config.startHarness,
+      harnessPort: config.harnessPort,
+      notifyKitService: notifyKit,
     );
 
     // 3. 启动守护服务（Gateway + 后端服务）
     _emit(RuntimeEventType.bootProgress, '启动守护服务');
     final ok = await services.initialize(
       startEmbeddings: config.startEmbeddings,
+      startHarness: config.startHarness,
+      harnessPort: config.harnessPort,
+      harnessNodeBin: config.harnessNodeBin,
+      harnessAdminApiUrl: config.harnessAdminApiUrl,
     );
     if (!ok) {
       final failure = gateway.lastStartFailure;
       if (failure?.kind == GatewayStartFailureKind.coreInitError) {
-        _eventsController.add(RuntimeEvent(
-          type: RuntimeEventType.fatalError,
-          message: '核心服务初始化失败: ${failure?.error}',
-        ));
+        _eventsController.add(
+          RuntimeEvent(
+            type: RuntimeEventType.fatalError,
+            message: '核心服务初始化失败: ${failure?.error}',
+          ),
+        );
       } else {
-        _eventsController.add(RuntimeEvent(
-          type: RuntimeEventType.portConflict,
-          message: 'Gateway 端口被占用: ${gateway.currentPort}',
-          port: gateway.currentPort,
-        ));
+        _eventsController.add(
+          RuntimeEvent(
+            type: RuntimeEventType.portConflict,
+            message: 'Gateway 端口被占用: ${gateway.currentPort}',
+            port: gateway.currentPort,
+          ),
+        );
       }
       return false;
     }

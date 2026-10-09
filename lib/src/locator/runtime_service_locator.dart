@@ -45,6 +45,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
 
   AppCatalogProvider _appCatalog;
 
+  /// Optional AppDaemon bridge for dynamically discovered app-opentool Apps.
+  /// The desktop host attaches it after AppDaemon and AdminServer initialize.
+  AppOpenToolProvider? appOpenToolProvider;
+
   /// 应用目录提供方（宿主可在初始化后替换）
   AppCatalogProvider get appCatalog => _appCatalog;
   set appCatalog(AppCatalogProvider provider) => _appCatalog = provider;
@@ -360,7 +364,6 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         _autoRecordReceiveHistory(req);
         return req;
       });
-
   /// 配对请求事件流
   Stream<PendingPairingRequest>? get pairingRequestStream =>
       _fileTransferService?.pairingRequestStream;

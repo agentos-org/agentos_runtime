@@ -13,6 +13,17 @@ export 'src/host/runtime_events.dart';
 export 'src/host/runtime_compat.dart';
 export 'src/i18n/runtime_i18n.dart';
 
+// NotifyKit is shared by Runtime, Apps and the desktop Shell.
+export 'package:agentos_api/agentos_api.dart'
+    show
+        NotifyKitLevel,
+        NotifyKitNotification,
+        NotifyKitGroup,
+        NotifyKitSnapshot,
+        NotifyKitAppEvent,
+        NotifyKitRateLimitException,
+        NotifyKitService;
+
 // 应用目录
 export 'src/apps/app_catalog_provider.dart';
 
@@ -38,6 +49,7 @@ export 'src/migration/support_layout.dart';
 export 'src/supervisor/service_supervisor.dart';
 export 'src/supervisor/process_registry.dart';
 export 'src/supervisor/services/agent_server_service.dart';
+export 'src/supervisor/services/harness_server_service.dart';
 export 'src/supervisor/services/opentool_daemon_service.dart';
 export 'src/supervisor/services/embedding_service.dart';
 export 'src/supervisor/services/llama_service.dart';
