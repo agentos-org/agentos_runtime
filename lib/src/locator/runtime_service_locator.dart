@@ -1294,13 +1294,17 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       }
     }
 
-    List<Modality> parseModalities(List<String> wire) {
-      if (wire.isEmpty) return const [Modality.text];
-      final parsed = wire
+    // 调用方未给出（或全部无法识别）时，按任务类型派生默认模态，
+    // 而不是一律回退到 text：decision 输出 decisions、asr 输入 audio、
+    // tts 输出 audio。
+    List<Modality> parseModalities(List<String> wire, List<String> fallback) {
+      List<Modality> parse(List<String> values) => values
           .map(Modality.fromString)
           .whereType<Modality>()
           .toList(growable: false);
-      return parsed.isEmpty ? const [Modality.text] : parsed;
+
+      final parsed = parse(wire);
+      return parsed.isNotEmpty ? parsed : parse(fallback);
     }
 
     return AppModelRecord(
@@ -1310,8 +1314,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       description: data.description,
       task: task,
       provider: data.provider,
-      inputModalities: parseModalities(data.inputModalities),
-      outputModalities: parseModalities(data.outputModalities),
+      inputModalities:
+          parseModalities(data.inputModalities, _defaultInputs(task)),
+      outputModalities:
+          parseModalities(data.outputModalities, _defaultOutputs(task)),
       capabilities: ModelCapabilities(
         stream: data.stream,
         toolCall: data.toolCall,
