@@ -45,6 +45,9 @@ class ApiConfig {
   /// 文本转语音（TTS）服务路径
   static const String modelTtsPath = api.ApiConfig.modelTtsPath;
 
+  /// 决策模型（llama.cpp `/v1/systemone`）服务路径
+  static const String modelDecisionPath = api.ApiConfig.modelDecisionPath;
+
   // ============ Embedding 服务端口 ============
 
   /// Embedding 服务默认端口
@@ -83,6 +86,7 @@ class ApiConfig {
   static const String serviceLlmEmbedding = api.ApiConfig.serviceLlmEmbedding;
   static const String serviceLlmTts = api.ApiConfig.serviceLlmTts;
   static const String serviceLlmAsr = api.ApiConfig.serviceLlmAsr;
+  static const String serviceLlmDecision = api.ApiConfig.serviceLlmDecision;
 
   // ============ 服务显示名称（中文）============
 
@@ -95,6 +99,7 @@ class ApiConfig {
   static const String llmEmbeddingNameZh = api.ApiConfig.llmEmbeddingNameZh;
   static const String llmTtsNameZh = api.ApiConfig.llmTtsNameZh;
   static const String llmAsrNameZh = api.ApiConfig.llmAsrNameZh;
+  static const String llmDecisionNameZh = api.ApiConfig.llmDecisionNameZh;
 
   static String getDisplayNameZh(String serviceKey) =>
       api.ApiConfig.getDisplayNameZh(serviceKey);

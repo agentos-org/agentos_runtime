@@ -212,6 +212,20 @@ class LlamaServiceInstance {
       }
     }
     
+    // 决策模型（/v1/systemone）：与嵌入模型同属"一次前向 + 决策头"，
+    // llama-server 会根据 GGUF 元数据（{arch}.decision.type）自动启用 embedding 模式，
+    // 因此不能（也不需要）传 --embeddings。
+    // 但 llama-server 默认 n_batch = n_ubatch = 512，输入（state + 问题）超过 512 token
+    // 会直接失败，必须把 -b/-ub 抬高到不小于上下文长度。
+    // 带 mmproj 的多模态决策模型（如 Clef）图像 token 也要落在同一 ubatch 内，至少 4096。
+    final isDecision = modelType == ModelTask.decision;
+    if (isDecision) {
+      final decisionBatch =
+          mmprojPath != null && contextSize < 4096 ? 4096 : contextSize;
+      args.addAll(['-b', decisionBatch.toString()]);
+      args.addAll(['-ub', decisionBatch.toString()]);
+    }
+
     // 需要 mmproj 的模型（VLM 模型、多模态嵌入模型等）
     if (mmprojPath != null) {
       final mmprojFile = File(mmprojPath);
@@ -219,7 +233,10 @@ class LlamaServiceInstance {
         args.addAll(['--mmproj', mmprojPath]);
         // 多模态模型需要较大的 ubatch 来处理图像 token
         // 图像编码后可能产生 1000+ token，需要 ubatch >= n_tokens
-        args.addAll(['-ub', '4096']);
+        // 决策模型已在上方按 max(ctx, 4096) 设置，避免重复参数覆盖
+        if (!isDecision) {
+          args.addAll(['-ub', '4096']);
+        }
       } else {
         final projectorKey = modelType == ModelTask.embedding ? 'multimodalProjector' : 'visionProjector';
         return LlamaStartResult(

@@ -718,6 +718,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       case ModelTask.embedding: return ApiConfig.serviceLlmEmbedding;
       case ModelTask.tts:       return ApiConfig.serviceLlmTts;
       case ModelTask.asr:       return ApiConfig.serviceLlmAsr;
+      case ModelTask.decision:  return ApiConfig.serviceLlmDecision;
     }
   }
 
@@ -763,6 +764,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     'llm_embedding': ModelTask.embedding,
     'llm_tts': ModelTask.tts,
     'llm_asr': ModelTask.asr,
+    'llm_decision': ModelTask.decision,
   };
 
   /// 通过 hash id 反查运行中的本地模型端口
@@ -834,6 +836,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       llamaFallback:
       case ApiConfig.serviceLlmChat:
       case ApiConfig.serviceLlmEmbedding:
+      case ApiConfig.serviceLlmDecision:
         final modelType = _serviceKeyToModelType[serviceKey];
         if (modelType == null) return null;
 
@@ -1336,6 +1339,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         return 'audioTextToText';
       case ModelTask.tts:
         return 'textToSpeech';
+      case ModelTask.decision:
+        return 'decision';
       case ModelTask.chat:
         return vision ? 'imageTextToText' : 'textGeneration';
     }
@@ -1355,6 +1360,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         return const ['audio'];
       case ModelTask.tts:
         return const ['text'];
+      case ModelTask.decision:
+        return vision ? const ['text', 'image'] : const ['text'];
     }
   }
 
@@ -1368,6 +1375,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         return const ['text'];
       case ModelTask.tts:
         return const ['audio'];
+      case ModelTask.decision:
+        return const ['decisions'];
     }
   }
 }

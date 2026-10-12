@@ -23,13 +23,15 @@ import '../logging/app_logger.dart';
 /// - embedding：向量嵌入
 /// - asr：语音识别（Audio → Text）
 /// - tts：语音合成（Text → Audio）
+/// - decision：决策模型（llama.cpp `/v1/systemone`，一次前向返回类型化问题的概率）
 ///
 /// 每种任务有一个首选端口，启动时优先尝试；若被占用则由 OS 随机分配可用端口。
 enum ModelTask {
   chat('Chat', '对话', 52100),
   embedding('Embedding', '向量嵌入', 52200),
   asr('ASR', '语音识别', 52300),
-  tts('TTS', '语音合成', 52400);
+  tts('TTS', '语音合成', 52400),
+  decision('Decision', '决策', 52500);
 
   final String displayName;
   final String displayNameCN;
@@ -50,6 +52,8 @@ enum ModelTask {
         return 'modelTaskAsr'.tr;
       case ModelTask.tts:
         return 'modelTaskTts'.tr;
+      case ModelTask.decision:
+        return 'modelTaskDecision'.tr;
     }
   }
 }
@@ -59,7 +63,10 @@ enum Modality {
   text('text', '文本'),
   image('image', '图像'),
   audio('audio', '音频'),
-  video('video', '视频');
+  video('video', '视频'),
+
+  /// 决策输出（llama.cpp `/v1/models` 中 `architecture.output_modalities` 的 "decisions"）
+  decisions('decisions', '决策');
 
   final String value;
   final String displayNameCN;
@@ -77,6 +84,8 @@ enum Modality {
         return 'modalityAudio'.tr;
       case Modality.video:
         return 'modalityVideo'.tr;
+      case Modality.decisions:
+        return 'modalityDecisions'.tr;
     }
   }
 
@@ -1787,6 +1796,7 @@ class ModelRepository {
     ModelTask.embedding: 'assets/data/models/embedding.json',
     ModelTask.asr: 'assets/data/models/asr.json',
     ModelTask.tts: 'assets/data/models/tts.json',
+    ModelTask.decision: 'assets/data/models/decision.json',
   };
 
   // 按任务缓存已加载的内置模型列表
@@ -2280,6 +2290,9 @@ class ModelSource {
       case 'tts':
       case 'textToSpeech':
         return ModelTask.tts;
+      case 'decision':
+      case 'systemone':
+        return ModelTask.decision;
       case 'textGeneration':
       case 'imageTextToText':
       case 'completion':
