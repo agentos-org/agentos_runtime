@@ -189,12 +189,9 @@ class HarnessServerService {
       'HARNESS_TOOLKIT_ENABLED': toolkitEnabled ? 'true' : 'false',
       'HARNESS_WORKER_ID': 'agentos:$defaultBundleId',
       'HARNESS_STATIC_ROOT': '',
-      // Older bundled Harness servers do not understand
-      // HARNESS_TOOLKIT_ENABLED. Give those binaries a closed loopback URL so
-      // their optional ToolKit discovery degrades to an empty catalog.
-      'AGENTOS_API_URL': toolkitEnabled
-          ? 'http://127.0.0.1:$gatewayPort'
-          : 'http://127.0.0.1:1',
+      // ModelKit decision requests are independent of the optional ToolKit
+      // integration and always use the AgentOS gateway.
+      'AGENTOS_API_URL': 'http://127.0.0.1:$gatewayPort',
       if (agentosBearerToken != null && agentosBearerToken.isNotEmpty)
         'AGENTOS_BEARER_TOKEN': agentosBearerToken,
       'AGENTOS_BUNDLE_ID': defaultBundleId,
@@ -338,11 +335,8 @@ class HarnessServerService {
   }
 
   Future<bool> _waitForServerReady(Process process) async {
-    // The bundled Harness runtime may spend up to 30 seconds trying its
-    // optional System One service before continuing with its heuristic
-    // fallback. Keep the parent probe alive long enough for the HTTP listener
-    // to start after that fallback is selected.
-    final deadline = DateTime.now().add(const Duration(seconds: 60));
+    // Keep startup probing bounded while the Harness HTTP listener initializes.
+    final deadline = DateTime.now().add(const Duration(seconds: 30));
     while (DateTime.now().isBefore(deadline)) {
       if (_serverProcess != process) return false;
       try {
