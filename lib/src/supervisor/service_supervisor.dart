@@ -146,7 +146,7 @@ class ServiceSupervisor {
     await gateway.dispose();
     embeddingService.dispose();
     await harnessServer.dispose();
-    opentoolDaemon.dispose();
+    await opentoolDaemon.dispose();
     agentServer.dispose();
     llamaService.dispose();
     whisperService.dispose();

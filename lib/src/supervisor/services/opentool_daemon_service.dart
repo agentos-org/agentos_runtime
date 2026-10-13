@@ -61,6 +61,8 @@ class OpentoolDaemonService {
 
   Process? _daemonProcess;
   bool _isRunning = false;
+  bool _disposed = false;
+  Future<void>? _disposeFuture;
   String? _daemonPath;
 
   // 固定端口（与 config.json 保持一致）
@@ -128,7 +130,7 @@ class OpentoolDaemonService {
       return OpentoolDaemonStartResult(success: false, error: errorMsg);
     }
 
-    _statusController.add(
+    _emitStatus(
       OpentoolDaemonStatus(
         state: OpentoolDaemonState.starting,
         message: 'startingOpentoolDaemon'.tr,
@@ -200,7 +202,7 @@ class OpentoolDaemonService {
       // 监听进程退出
       _daemonProcess!.exitCode.then((code) {
         _isRunning = false;
-        _statusController.add(
+        _emitStatus(
           OpentoolDaemonStatus(
             state: OpentoolDaemonState.stopped,
             message: 'opentoolDaemonStoppedWithCode'.trParams({
@@ -217,7 +219,7 @@ class OpentoolDaemonService {
 
       if (ready) {
         _isRunning = true;
-        _statusController.add(
+        _emitStatus(
           OpentoolDaemonStatus(
             state: OpentoolDaemonState.running,
             message: 'opentoolDaemonRunning'.tr,
@@ -232,7 +234,7 @@ class OpentoolDaemonService {
           pid: _daemonProcess!.pid,
         );
       } else {
-        _statusController.add(
+        _emitStatus(
           OpentoolDaemonStatus(
             state: OpentoolDaemonState.error,
             message: 'serviceStartTimeout'.tr,
@@ -246,7 +248,7 @@ class OpentoolDaemonService {
         );
       }
     } catch (e) {
-      _statusController.add(
+      _emitStatus(
         OpentoolDaemonStatus(
           state: OpentoolDaemonState.error,
           message: 'serviceStartFailed'.trParams({'error': '$e'}),
@@ -261,14 +263,22 @@ class OpentoolDaemonService {
 
   /// 停止服务
   Future<void> stopDaemon() async {
+    if (_disposed) return;
+
     // 1. 如果有自己启动的进程，先停止它
     if (_daemonProcess != null) {
-      _daemonProcess!.kill(ProcessSignal.sigterm);
+      final process = _daemonProcess!;
+      process.kill(ProcessSignal.sigterm);
 
       try {
-        await _daemonProcess!.exitCode.timeout(const Duration(seconds: 5));
-      } catch (e) {
-        _daemonProcess!.kill(ProcessSignal.sigkill);
+        await process.exitCode.timeout(const Duration(seconds: 5));
+      } on TimeoutException {
+        process.kill(ProcessSignal.sigkill);
+        try {
+          await process.exitCode.timeout(const Duration(seconds: 2));
+        } on TimeoutException {
+          _logger.warning('Opentool daemon did not exit after SIGKILL');
+        }
       }
 
       _daemonProcess = null;
@@ -279,7 +289,7 @@ class OpentoolDaemonService {
 
     _isRunning = false;
 
-    _statusController.add(
+    _emitStatus(
       OpentoolDaemonStatus(
         state: OpentoolDaemonState.stopped,
         message: 'opentoolDaemonStopped'.tr,
@@ -683,9 +693,18 @@ class OpentoolDaemonService {
     }
   }
 
-  void dispose() {
-    stopDaemon();
-    _statusController.close();
+  Future<void> dispose() => _disposeFuture ??= _dispose();
+
+  Future<void> _dispose() async {
+    if (_disposed) return;
+    await stopDaemon();
+    _disposed = true;
+    await _statusController.close();
+  }
+
+  void _emitStatus(OpentoolDaemonStatus status) {
+    if (_disposed || _statusController.isClosed) return;
+    _statusController.add(status);
   }
 
   static String get _settingsPath {
