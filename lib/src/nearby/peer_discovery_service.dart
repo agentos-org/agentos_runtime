@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:agentos_api/agentos_api.dart';
 import 'package:logging/logging.dart';
@@ -20,6 +21,18 @@ import 'package:logging/logging.dart';
 ///   3. Self-packet loopback watchdog (60 s timeout)
 ///   4. Per-interface multicast join for multi-NIC environments
 ///   5. Per-interface announce sending to reach all subnets
+///
+/// Virtual-machine networks (Parallels / VMware / VirtualBox / libvirt) are
+/// supported in both directions:
+///   * the host joins and announces on the host-side VM network interfaces
+///     (`bridge100`, `vmnet8`, `virbr0`, ...), and every announce socket pins
+///     its egress interface with `IP_MULTICAST_IF` (macOS otherwise sends all
+///     multicast through the default route and ignores the bound address);
+///   * a VM's announce is often NAT-forwarded onto the physical LAN with the
+///     host's address as source. Such copies are dropped, so a peer is never
+///     resolved to an address that only leads back to the receiving host.
+///     Announces carry the sender's own addresses (`addresses`) so receivers
+///     can recognise a rewritten source even when it is not their own.
 class PeerDiscoveryService {
   static final Logger _logger = Logger('PeerDiscoveryService');
 
@@ -31,27 +44,33 @@ class PeerDiscoveryService {
   static const Duration _interfaceCheckInterval = Duration(minutes: 2);
   static const Duration _watchdogTimeout = Duration(seconds: 60);
 
-  /// Interface name prefixes that are known virtual/tunnel adapters.
+  /// Interface name prefixes that are known container/tunnel adapters.
   /// Multicast on these typically fails or causes routing confusion.
-  static const _virtualInterfacePrefixes = [
+  ///
+  /// Host-side virtual-machine networks (`bridge100` from Parallels/UTM,
+  /// `vmnet8`, `vboxnet0`, `virbr0`) are intentionally NOT listed: peers in
+  /// the VMs are only reachable through them.
+  static const _excludedInterfacePrefixes = [
     'docker',
     'br-',
     'veth',
-    'vmnet',
-    'vboxnet',
-    'virbr',
     'tun',
     'tap',
     'utun',
     'awdl',
     'llw',
-    'bridge',
     'podman',
     'cni',
     'flannel',
     'calico',
     'weave',
   ];
+
+  /// Whether an interface with this name must not take part in discovery.
+  static bool isExcludedInterfaceName(String name) {
+    final lower = name.toLowerCase();
+    return _excludedInterfacePrefixes.any(lower.startsWith);
+  }
 
   final String deviceFingerprint;
   String _deviceDisplayName;
@@ -81,12 +100,21 @@ class PeerDiscoveryService {
   /// Key: interface address string. Value: bound socket.
   final Map<String, RawDatagramSocket> _announceSockets = {};
 
+  /// Every address currently assigned to a local interface (as text).
+  ///
+  /// A datagram whose source is one of these did not come from another host:
+  /// it is either this host's own traffic or a copy that a virtual network's
+  /// NAT rewrote to this host's address.
+  Set<String> _localAddresses;
+
   PeerDiscoveryService({
     required this.deviceFingerprint,
     required String deviceDisplayName,
     UserProfile? userProfile,
+    Set<String> initialLocalAddresses = const {},
   }) : _deviceDisplayName = deviceDisplayName,
-       _userProfile = userProfile;
+       _userProfile = userProfile,
+       _localAddresses = Set<String>.of(initialLocalAddresses);
 
   List<PeerDevice> get discoveredPeers =>
       _peers.values.map((p) => p.device).toList();
@@ -169,17 +197,22 @@ class PeerDiscoveryService {
     _logger.info('PeerDiscoveryService started on port $multicastPort');
   }
 
-  /// Returns valid physical network interfaces, filtering out loopback,
-  /// link-local, IPv6, and known virtual/tunnel adapters.
+  /// Returns valid network interfaces, filtering out loopback, link-local,
+  /// IPv6, and known container/tunnel adapters.
+  ///
+  /// Also refreshes [_localAddresses] from the full interface list.
   Future<List<NetworkInterface>> _getValidInterfaces() async {
     final allInterfaces = await NetworkInterface.list();
     final result = <NetworkInterface>[];
 
-    for (final iface in allInterfaces) {
-      final nameLower = iface.name.toLowerCase();
+    _localAddresses = {
+      for (final iface in allInterfaces)
+        for (final addr in iface.addresses) addr.address,
+    };
 
-      // Skip known virtual/tunnel interface name prefixes
-      if (_virtualInterfacePrefixes.any((p) => nameLower.startsWith(p))) {
+    for (final iface in allInterfaces) {
+      // Skip known container/tunnel interface name prefixes
+      if (isExcludedInterfaceName(iface.name)) {
         continue;
       }
 
@@ -288,6 +321,7 @@ class PeerDiscoveryService {
           );
           sock.broadcastEnabled = true;
           sock.multicastLoopback = false;
+          _selectMulticastInterface(sock, addr);
           _announceSockets[addr.address] = sock;
         } catch (e) {
           _logger.fine(
@@ -301,6 +335,36 @@ class PeerDiscoveryService {
       _logger.info(
         'Created ${_announceSockets.length} announce socket(s): '
         '${_announceSockets.keys.join(", ")}',
+      );
+    }
+  }
+
+  /// `IP_MULTICAST_IF` option number: 32 on Linux/Android, 9 on macOS/iOS and
+  /// Windows (BSD and Winsock values).
+  static int get _ipMulticastIfOption =>
+      (Platform.isLinux || Platform.isAndroid) ? 32 : 9;
+
+  /// Forces multicast sent from [socket] out of the interface that owns
+  /// [address].
+  ///
+  /// Linux already honours the bound source address, but macOS sends all
+  /// multicast through the default-route interface regardless of it, so the
+  /// announce never reached VM networks such as Parallels' `bridge100`.
+  void _selectMulticastInterface(
+    RawDatagramSocket socket,
+    InternetAddress address,
+  ) {
+    try {
+      socket.setRawOption(
+        RawSocketOption(
+          RawSocketOption.levelIPv4,
+          _ipMulticastIfOption,
+          Uint8List.fromList(address.rawAddress),
+        ),
+      );
+    } catch (e) {
+      _logger.fine(
+        'Could not pin multicast interface to ${address.address}: $e',
       );
     }
   }
@@ -503,9 +567,28 @@ class PeerDiscoveryService {
     _logger.info('PeerDiscoveryService stopped');
   }
 
-  void _announce() {
-    if (_socket == null) return;
+  /// This host's own IPv4 addresses (no loopback / link-local), sorted.
+  ///
+  /// Sent with every announce so receivers can tell when the datagram's source
+  /// address was rewritten on the way (e.g. by a hypervisor's NAT).
+  List<String> get advertisedAddresses {
+    final result = <String>[];
+    for (final text in _localAddresses) {
+      final addr = InternetAddress.tryParse(text);
+      if (addr == null ||
+          addr.type != InternetAddressType.IPv4 ||
+          addr.isLoopback ||
+          addr.isLinkLocal) {
+        continue;
+      }
+      result.add(text);
+    }
+    result.sort();
+    return result;
+  }
 
+  /// The JSON body of this device's multicast announcement.
+  Map<String, dynamic> buildAnnouncePayload() {
     final appsPayload = _registeredApps.values.map((r) => {
       'bundleId': r.bundleId,
       if (r.userId != null) 'userId': r.userId,
@@ -517,8 +600,9 @@ class PeerDiscoveryService {
     final effectiveDisplayName = _deviceDisplayName.isNotEmpty
         ? _deviceDisplayName
         : Platform.localHostname;
+    final addresses = advertisedAddresses;
 
-    final message = jsonEncode({
+    return {
       'type': 'announce',
       'fingerprint': deviceFingerprint,
       'alias': _userProfile?.name ?? effectiveDisplayName,
@@ -529,10 +613,15 @@ class PeerDiscoveryService {
       'version': '2.1',
       if (_userProfile?.avatarUrl != null)
         'avatarUrl': _userProfile!.avatarUrl,
+      if (addresses.isNotEmpty) 'addresses': addresses,
       'apps': appsPayload,
-    });
+    };
+  }
 
-    final data = utf8.encode(message);
+  void _announce() {
+    if (_socket == null) return;
+
+    final data = utf8.encode(jsonEncode(buildAnnouncePayload()));
     final dest = InternetAddress(_multicastAddress);
 
     if (_announceSockets.isEmpty) {
@@ -574,18 +663,52 @@ class PeerDiscoveryService {
     final datagram = _socket?.receive();
     if (datagram == null) return;
     _lastReceivedAt = DateTime.now();
+    handleAnnouncePacket(datagram.data, datagram.address.address);
+  }
 
+  /// Processes one received discovery datagram.
+  ///
+  /// [sourceAddress] is the datagram's source IP. It becomes the peer's host,
+  /// so packets whose source cannot lead to the sender are dropped:
+  ///   * the source is one of this host's own addresses: a hypervisor NAT
+  ///     (Parallels / VMware / ...) forwarded a VM's multicast onto the LAN
+  ///     with the host's address, and connecting there would reach ourselves;
+  ///   * the announce lists the sender's addresses and the source is not one
+  ///     of them: the source was rewritten on the way (seen from a third host).
+  /// The same VM's announce still arrives with its real address on the host's
+  /// VM-network interface, which is the copy that is kept.
+  void handleAnnouncePacket(List<int> data, String sourceAddress) {
     try {
-      final raw = utf8.decode(datagram.data);
+      final raw = utf8.decode(data);
       final message = jsonDecode(raw) as Map<String, dynamic>;
       final type = message['type'] as String?;
       if (type != 'announce') {
-        _logger.fine('Ignored non-announce packet from ${datagram.address.address}: type=$type');
+        _logger.fine('Ignored non-announce packet from $sourceAddress: type=$type');
         return;
       }
 
       final fingerprint = message['fingerprint'] as String?;
       if (fingerprint == null || fingerprint == deviceFingerprint) return;
+
+      if (_localAddresses.contains(sourceAddress)) {
+        _logger.fine(
+          'Ignored announce from $fingerprint: source $sourceAddress is a '
+          'local address (NAT-forwarded copy)',
+        );
+        return;
+      }
+      final advertised = (message['addresses'] as List?)
+          ?.whereType<String>()
+          .toSet();
+      if (advertised != null &&
+          advertised.isNotEmpty &&
+          !advertised.contains(sourceAddress)) {
+        _logger.fine(
+          'Ignored announce from $fingerprint: source $sourceAddress is not '
+          'among its addresses ${advertised.join(", ")} (rewritten source)',
+        );
+        return;
+      }
 
       final alias = message['alias'] as String? ?? '';
       final deviceModel = message['deviceModel'] as String? ?? '';
@@ -608,7 +731,7 @@ class PeerDiscoveryService {
         avatarUrl: avatarUrl,
         deviceName: deviceModel.isNotEmpty ? deviceModel : 'Unknown Device',
         deviceType: deviceType,
-        host: datagram.address.address,
+        host: sourceAddress,
         port: port,
         apps: apps,
       );
@@ -630,7 +753,7 @@ class PeerDiscoveryService {
         ));
       }
     } catch (e) {
-      _logger.warning('Failed to parse discovery packet from ${datagram.address.address}: $e');
+      _logger.warning('Failed to parse discovery packet from $sourceAddress: $e');
     }
   }
 
