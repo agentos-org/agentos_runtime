@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:logging/logging.dart';
 
 import '../gateway/gateway_host.dart';
@@ -102,6 +103,9 @@ class ServiceSupervisor {
             if (!result.success) {
               _logger.warning('Harness 服务启动失败: ${result.error}');
             }
+          })
+          .catchError((Object error, StackTrace stack) {
+            _logger.warning('Harness 服务启动失败', error, stack);
           });
     }
 

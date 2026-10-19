@@ -182,13 +182,67 @@ class HarnessServerService {
       }
     }
 
+    final remotePortText = Platform.environment['HARNESS_REMOTE_PORT'];
+    String? localBearerFile;
+    if (remotePortText != null) {
+      final remotePort = int.tryParse(remotePortText);
+      if (remotePort == null ||
+          remotePort < 1 ||
+          remotePort > 65535 ||
+          remotePort == _currentPort ||
+          !await _isPortAvailable(remotePort)) {
+        throw StateError('Harness remote port is invalid or occupied');
+      }
+      if (!await File(path.join(bundle.rootPath, 'ui', 'index.html'))
+          .exists()) {
+        throw StateError('Harness shared WebUI is missing from the bundle');
+      }
+      final socketPath = Platform.environment['HARNESS_REMOTE_SOCKET'];
+      if (socketPath == null || !path.isAbsolute(socketPath)) {
+        throw StateError('Harness remote socket is not configured');
+      }
+      // Only remove a crashed process's socket after excluding a live owner.
+      if (await FileSystemEntity.type(socketPath) !=
+          FileSystemEntityType.notFound) {
+        Socket? existing;
+        try {
+          existing = await Socket.connect(
+            InternetAddress(socketPath, type: InternetAddressType.unix),
+            0,
+            timeout: const Duration(seconds: 2),
+          );
+        } on SocketException catch (error) {
+          if (error.osError?.errorCode != 111 && error.osError?.errorCode != 61) {
+            rethrow;
+          }
+        }
+        if (existing != null) {
+          existing.destroy();
+          throw StateError('Harness registration socket is already in use');
+        }
+        await File(socketPath).delete();
+      }
+      final tokenFile = File(path.join(dataDir, 'local-bearer.key'));
+      await tokenFile.create();
+      final permission = await Process.run('chmod', ['0600', tokenFile.path]);
+      if (permission.exitCode != 0) {
+        throw StateError('Cannot secure Harness local token');
+      }
+      await tokenFile.writeAsString(_internalBearerToken, flush: true);
+      localBearerFile = tokenFile.path;
+    }
+
     final environment = <String, String>{
       'HARNESS_HOST': '127.0.0.1',
       'HARNESS_PORT': '$_currentPort',
       'HARNESS_BACKEND': 'agentos',
       'HARNESS_TOOLKIT_ENABLED': toolkitEnabled ? 'true' : 'false',
       'HARNESS_WORKER_ID': 'agentos:$defaultBundleId',
-      'HARNESS_STATIC_ROOT': '',
+      'HARNESS_STATIC_ROOT': remotePortText == null
+          ? ''
+          : path.join(bundle.rootPath, 'ui'),
+      if (remotePortText != null) 'HARNESS_STATIC_PREFIX': '/apps/harness/',
+      if (localBearerFile != null) 'HARNESS_BEARER_TOKEN_FILE': localBearerFile,
       // ModelKit decision requests are independent of the optional ToolKit
       // integration and always use the AgentOS gateway.
       'AGENTOS_API_URL': 'http://127.0.0.1:$gatewayPort',
