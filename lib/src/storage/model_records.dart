@@ -1,3 +1,4 @@
+import 'package:agentos_api/agentos_api.dart' show AppModelId;
 import 'package:hive/hive.dart';
 
 import '../model/model_provider.dart';
@@ -213,6 +214,13 @@ class AppModelRecord {
     required this.appBundleId,
     this.appName = '',
   });
+
+  /// 对外使用的完整模型 id：`localId@bundleId`。
+  ///
+  /// [id] 是应用在自己命名空间内注册的 localId，不同应用可以相同；
+  /// 存储主键、`/modelkit/models` 里的 id、路由寻址都使用这个值。
+  String get qualifiedId =>
+      AppModelId.qualify(bundleId: appBundleId, localId: id);
 }
 
 // ============================================================================

@@ -68,6 +68,7 @@ export 'src/nearby/transfer_http_server.dart'
     show AvatarProvider, PairingRequest, PendingPairingRequest;
 
 // 模型
+export 'src/model/custom_model_id.dart';
 export 'src/model/model_repository.dart';
 export 'src/model/model_provider.dart';
 export 'src/model/model_solution.dart';

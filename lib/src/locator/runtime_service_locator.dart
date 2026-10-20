@@ -1158,7 +1158,48 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       modelList.add(_appRecordToLlmModelInfo(appModel));
     }
 
-    return modelList;
+    // 组装期兜底去重：id 相同时第一方优先于应用模型，同层先出现者保留。
+    // 正常情况下不会触发（app 用 qualifiedId，hex id 与之不会相同），触发说明
+    // 自定义模型 id 与其他模型冲突，需要提示而不是静默吞掉。
+    final deduped = dedupeModelsById(modelList);
+    for (final conflict in deduped.conflicts) {
+      final key = '${conflict.id}|${conflict.dropped.source.name}|'
+          '${conflict.dropped.name}';
+      if (_loggedIdConflicts.add(key)) {
+        _logger.warning(
+          '模型 id 冲突：id="${conflict.id}" 已被 '
+          '${conflict.kept.source.name} 模型 "${conflict.kept.name}" 使用，'
+          '${conflict.dropped.source.name} 模型 "${conflict.dropped.name}" '
+          '被忽略',
+        );
+      }
+    }
+    return deduped.models;
+  }
+
+  /// 已记录过的 id 冲突，避免每次刷新模型列表都重复告警。
+  final Set<String> _loggedIdConflicts = <String>{};
+
+  /// 当前所有对外输出 id 的集合，包含已禁用的平台 / 自定义 / 应用模型。
+  ///
+  /// 用于创建自定义模型时避免 id 与其他类别冲突：已禁用的模型随时可能被重新启用，
+  /// 因此它们的 id 也要算作"已占用"。
+  Future<Set<String>> collectModelIds() async {
+    final ids = <String>{};
+    for (final model in await getLlmModelList()) {
+      ids.add(model.id);
+    }
+    final store = ModelStore.instance;
+    for (final remote in store.platformRemoteModels) {
+      ids.add(_remoteRecordToLlmModelInfo(remote, isCustom: false).id);
+    }
+    for (final remote in store.customRemoteModels) {
+      ids.add(_remoteRecordToLlmModelInfo(remote, isCustom: true).id);
+    }
+    for (final app in store.appModels) {
+      ids.add(app.qualifiedId);
+    }
+    return ids;
   }
 
   LlmModelInfo _remoteRecordToLlmModelInfo(
@@ -1202,7 +1243,9 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         app.inputModalities.contains(Modality.video);
     final legacyType = _legacyTypeFor(app.task, vision);
     return LlmModelInfo(
-      id: app.id,
+      // 对外使用命名空间 id（localId@bundleId）：不同应用的 localId 可以相同，
+      // 且不会与 local/platform 的 12 位 hex id 冲突。
+      id: app.qualifiedId,
       name: app.name,
       alias: app.alias,
       provider: ModelProvider.adapter(app.provider),
@@ -1222,6 +1265,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       isCustom: false,
       isAppModel: true,
       appBundleId: app.appBundleId,
+      // 旧版本记录可能没有 appName；回退为 bundleId，保证使用端的应用分组一定有可展示名称。
+      appName: app.appName.trim().isNotEmpty ? app.appName : app.appBundleId,
       task: app.task.name,
       inputModalities: _modalityValues(app.inputModalities),
       outputModalities: _modalityValues(app.outputModalities),
@@ -1265,19 +1310,23 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     await ModelStore.instance.addAppModel(_appModelDataToRecord(model));
   }
 
+  /// [qualifiedId] 是 `localId@bundleId`（见 [AppModelData.qualifiedId]）。
   @override
-  Future<bool> updateAppModel(String id, AppModelData model) async {
-    return ModelStore.instance.updateAppModel(id, _appModelDataToRecord(model));
+  Future<bool> updateAppModel(String qualifiedId, AppModelData model) async {
+    return ModelStore.instance
+        .updateAppModel(qualifiedId, _appModelDataToRecord(model));
   }
 
+  /// [qualifiedId] 是 `localId@bundleId`。
   @override
-  Future<bool> deleteAppModel(String id) async {
-    return ModelStore.instance.deleteAppModel(id);
+  Future<bool> deleteAppModel(String qualifiedId) async {
+    return ModelStore.instance.deleteAppModel(qualifiedId);
   }
 
+  /// [qualifiedId] 是 `localId@bundleId`。
   @override
-  Future<bool> toggleAppModelDisabled(String id) async {
-    return ModelStore.instance.toggleAppModelDisabled(id);
+  Future<bool> toggleAppModelDisabled(String qualifiedId) async {
+    return ModelStore.instance.toggleAppModelDisabled(qualifiedId);
   }
 
   @override

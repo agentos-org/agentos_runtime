@@ -326,7 +326,26 @@ class ModelStore {
     if (!HiveStorage.isInitialized) return;
     final box = HiveStorage.appModelsBox;
     await box.clear();
-    await box.putAll({for (final m in _appModels) m.id: m});
+    // 主键使用 qualifiedId（localId@bundleId）：不同应用的 localId 可以相同。
+    // 这里是 clear + putAll，所以升级前以裸 localId 为键的旧数据会在下一次写入时自动换键。
+    await box.putAll({for (final m in _appModels) m.qualifiedId: m});
+  }
+
+  /// 在 [list] 中按 [key] 查找应用模型的下标，找不到或有歧义时返回 -1。
+  ///
+  /// 先按完整 qualifiedId 精确匹配；找不到时兼容升级前保存的裸 localId，
+  /// 但只有恰好一个应用模型使用该 localId 才命中，多个应用共用同一个 localId
+  /// 时无法确定目标，不命中。
+  static int _indexOfAppModel(List<AppModelRecord> list, String key) {
+    final exact = list.indexWhere((m) => m.qualifiedId == key);
+    if (exact != -1) return exact;
+    var found = -1;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id != key) continue;
+      if (found != -1) return -1;
+      found = i;
+    }
+    return found;
   }
 
   /// 由宿主整体同步应用模型
@@ -345,11 +364,14 @@ class ModelStore {
     _notifyRemoteModelsChanged();
   }
 
-  /// 更新应用模型
-  Future<bool> updateAppModel(String id, AppModelRecord updated) async {
+  /// 更新应用模型。[qualifiedId] 是 `localId@bundleId`（兼容唯一的裸 localId）。
+  Future<bool> updateAppModel(
+    String qualifiedId,
+    AppModelRecord updated,
+  ) async {
     _ensureAppModelsLoaded();
     final list = [..._appModels];
-    final index = list.indexWhere((m) => m.id == id);
+    final index = _indexOfAppModel(list, qualifiedId);
     if (index == -1) return false;
     list[index] = updated;
     _appModels = list;
@@ -358,11 +380,11 @@ class ModelStore {
     return true;
   }
 
-  /// 删除应用模型
-  Future<bool> deleteAppModel(String id) async {
+  /// 删除应用模型。[qualifiedId] 是 `localId@bundleId`（兼容唯一的裸 localId）。
+  Future<bool> deleteAppModel(String qualifiedId) async {
     _ensureAppModelsLoaded();
     final list = [..._appModels];
-    final index = list.indexWhere((m) => m.id == id);
+    final index = _indexOfAppModel(list, qualifiedId);
     if (index == -1) return false;
     list.removeAt(index);
     _appModels = list;
@@ -390,11 +412,11 @@ class ModelStore {
     return removed;
   }
 
-  /// 切换应用模型禁用状态
-  Future<bool> toggleAppModelDisabled(String id) async {
+  /// 切换应用模型禁用状态。[qualifiedId] 是 `localId@bundleId`（兼容唯一的裸 localId）。
+  Future<bool> toggleAppModelDisabled(String qualifiedId) async {
     _ensureAppModelsLoaded();
     final list = [..._appModels];
-    final index = list.indexWhere((m) => m.id == id);
+    final index = _indexOfAppModel(list, qualifiedId);
     if (index == -1) return false;
     final m = list[index];
     list[index] = AppModelRecord(
