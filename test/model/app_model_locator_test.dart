@@ -128,7 +128,10 @@ void main() {
     });
 
     tearDown(() async {
-      await ModelStore.instance.setPlatformRemoteModels(const [], persist: false);
+      await ModelStore.instance.setPlatformRemoteModels(
+        const [],
+        persist: false,
+      );
       await ModelStore.instance.setCustomRemoteModels(const []);
     });
 
@@ -163,8 +166,8 @@ void main() {
       final custom = byId(models, 'custom-1');
       expect(custom.source, LlmModelSource.custom);
 
-      // 应用模型对外 id 是命名空间 id：localId@bundleId。
-      final app = byId(models, 'app-1@com.example.app');
+      // 应用模型对外 id 就是记录的 id（网关注册时生成的 hashid）。
+      final app = byId(models, 'app-1');
       expect(app.source, LlmModelSource.app);
       // 应用模型同样是 isRemote=true、isCustom=false，必须与平台模型区分开。
       expect(app.isRemote, isTrue);
@@ -174,14 +177,14 @@ void main() {
     test('应用模型携带 appName 与 appBundleId', () async {
       await locator.addAppModel(_model(id: 'app-1', task: 'chat'));
 
-      final app = byId(await locator.getLlmModelList(), 'app-1@com.example.app');
+      final app = byId(await locator.getLlmModelList(), 'app-1');
       expect(app.appBundleId, 'com.example.app');
       expect(app.appName, 'Example');
       expect(app.toJson()['source'], 'app');
       expect(app.toJson()['appName'], 'Example');
     });
 
-    test('appName 为空的旧记录回退为 bundleId，应用分组始终有可展示名称', () async {
+    test('appName 为空时回退为 bundleId，应用分组始终有可展示名称', () async {
       await locator.addAppModel(
         AppModelData(
           id: 'legacy-app',
@@ -193,24 +196,21 @@ void main() {
         ),
       );
 
-      final app = byId(
-        await locator.getLlmModelList(),
-        'legacy-app@com.example.legacy',
-      );
+      final app = byId(await locator.getLlmModelList(), 'legacy-app');
       expect(app.source, LlmModelSource.app);
       expect(app.appName, 'com.example.legacy');
     });
 
     test('已禁用的应用模型不会出现在列表里', () async {
       await locator.addAppModel(_model(id: 'app-off', task: 'chat'));
-      await locator.toggleAppModelDisabled('app-off@com.example.app');
+      await locator.toggleAppModelDisabled('app-off');
 
       final models = await locator.getLlmModelList();
-      expect(models.where((m) => m.id == 'app-off@com.example.app'), isEmpty);
+      expect(models.where((m) => m.id == 'app-off'), isEmpty);
     });
   });
 
-  group('命名空间 id（localId@bundleId）', () {
+  group('应用模型 id 就是 hashid', () {
     late Directory tempRoot;
 
     setUpAll(() async {
@@ -234,74 +234,56 @@ void main() {
     });
 
     AppModelData appModel(String bundleId, String id) => AppModelData(
-          id: id,
-          name: '$id-name',
-          task: 'chat',
-          baseUrl: 'http://127.0.0.1:1',
-          appBundleId: bundleId,
-          appName: bundleId,
-        );
+      id: id,
+      name: '$id-name',
+      task: 'chat',
+      baseUrl: 'http://127.0.0.1:1',
+      appBundleId: bundleId,
+      appName: bundleId,
+    );
 
     Set<String> boxKeys() =>
         HiveStorage.appModelsBox.keys.map((k) => k.toString()).toSet();
 
-    Map<String, AppModelData> byQualifiedId() => {
-          for (final m in locator.appModels) m.qualifiedId: m,
-        };
+    Map<String, AppModelData> appModelsById() => {
+      for (final m in locator.appModels) m.id: m,
+    };
 
-    test('不同应用可以注册相同的 localId，对外 id 各自带上 bundleId', () async {
-      await locator.addAppModel(appModel('com.a', 'dup'));
-      await locator.addAppModel(appModel('com.b', 'dup'));
+    test('对外 id 与 Hive 主键都是模型的 hashid', () async {
+      await locator.addAppModel(appModel('com.a', 'a1b2c3d4e5f6'));
+      await locator.addAppModel(appModel('com.b', '0123456789ab'));
 
       final ids = (await locator.getLlmModelList())
           .where((m) => m.isAppModel)
           .map((m) => m.id)
           .toSet();
-      expect(ids, {'dup@com.a', 'dup@com.b'});
+      expect(ids, {'a1b2c3d4e5f6', '0123456789ab'});
+      expect(boxKeys(), {'a1b2c3d4e5f6', '0123456789ab'});
       expect(locator.appModels, hasLength(2));
     });
 
-    test('Hive 主键是 qualifiedId，而不是会冲突的 localId', () async {
-      await locator.addAppModel(appModel('com.a', 'dup'));
-      await locator.addAppModel(appModel('com.b', 'dup'));
+    test('toggle / delete 按 hashid 只命中对应的模型', () async {
+      await locator.addAppModel(appModel('com.a', 'id-a'));
+      await locator.addAppModel(appModel('com.b', 'id-b'));
 
-      expect(boxKeys(), {'dup@com.a', 'dup@com.b'});
+      expect(await locator.toggleAppModelDisabled('id-a'), isTrue);
+      final models = appModelsById();
+      expect(models['id-a']!.isDisabled, isTrue);
+      expect(models['id-b']!.isDisabled, isFalse);
+
+      expect(await locator.deleteAppModel('id-b'), isTrue);
+      expect(appModelsById().keys, ['id-a']);
+      expect(await locator.deleteAppModel('id-b'), isFalse);
     });
 
-    test('升级前以裸 localId 为键的旧数据：可读取、可按 qualifiedId 操作，并在下一次写入时换键', () async {
-      await HiveStorage.appModelsBox.put(
-        'old',
-        const AppModelRecord(id: 'old', name: 'old-name', appBundleId: 'com.a'),
-      );
-      ModelStore.instance.reloadAppModelsFromStorage();
-
-      expect(locator.appModels.map((m) => m.id), ['old']);
-      expect(await locator.toggleAppModelDisabled('old@com.a'), isTrue);
-      expect(boxKeys(), {'old@com.a'});
-    });
-
-    test('toggle / delete 按 qualifiedId 只命中对应应用的模型', () async {
-      await locator.addAppModel(appModel('com.a', 'dup'));
-      await locator.addAppModel(appModel('com.b', 'dup'));
-
-      expect(await locator.toggleAppModelDisabled('dup@com.a'), isTrue);
-      final models = byQualifiedId();
-      expect(models['dup@com.a']!.isDisabled, isTrue);
-      expect(models['dup@com.b']!.isDisabled, isFalse);
-
-      expect(await locator.deleteAppModel('dup@com.b'), isTrue);
-      expect(byQualifiedId().keys, ['dup@com.a']);
-      expect(await locator.deleteAppModel('dup@com.b'), isFalse);
-    });
-
-    test('updateAppModel 按 qualifiedId 替换，不影响同 localId 的其他应用', () async {
-      await locator.addAppModel(appModel('com.a', 'dup'));
-      await locator.addAppModel(appModel('com.b', 'dup'));
+    test('updateAppModel 按 hashid 替换，不影响其他模型', () async {
+      await locator.addAppModel(appModel('com.a', 'id-a'));
+      await locator.addAppModel(appModel('com.b', 'id-b'));
 
       final replaced = await locator.updateAppModel(
-        'dup@com.b',
+        'id-b',
         AppModelData(
-          id: 'dup',
+          id: 'id-b',
           name: 'renamed',
           task: 'chat',
           baseUrl: 'http://127.0.0.1:1',
@@ -311,39 +293,38 @@ void main() {
       );
 
       expect(replaced, isTrue);
-      final models = byQualifiedId();
-      expect(models['dup@com.b']!.name, 'renamed');
-      expect(models['dup@com.a']!.name, 'dup-name');
+      final models = appModelsById();
+      expect(models['id-b']!.name, 'renamed');
+      expect(models['id-a']!.name, 'id-a-name');
     });
 
-    test('裸 localId 兼容：唯一时命中；多个应用共用时不命中且不改动任何数据', () async {
-      await locator.addAppModel(appModel('com.a', 'only'));
-      await locator.addAppModel(appModel('com.a', 'dup'));
-      await locator.addAppModel(appModel('com.b', 'dup'));
+    test('未知 id 不命中，也不改动任何数据', () async {
+      await locator.addAppModel(appModel('com.a', 'id-a'));
 
-      expect(await locator.toggleAppModelDisabled('only'), isTrue);
-      expect(await locator.toggleAppModelDisabled('dup'), isFalse);
-      expect(await locator.deleteAppModel('dup'), isFalse);
+      expect(await locator.toggleAppModelDisabled('missing'), isFalse);
+      expect(await locator.deleteAppModel('missing'), isFalse);
+      expect(
+        await locator.updateAppModel('missing', appModel('com.a', 'missing')),
+        isFalse,
+      );
 
-      final models = byQualifiedId();
-      expect(models, hasLength(3));
-      expect(models['only@com.a']!.isDisabled, isTrue);
-      expect(models['dup@com.a']!.isDisabled, isFalse);
-      expect(models['dup@com.b']!.isDisabled, isFalse);
+      final models = appModelsById();
+      expect(models.keys, ['id-a']);
+      expect(models['id-a']!.isDisabled, isFalse);
     });
 
-    test('组装期去重：自定义模型 id 与应用模型的 qualifiedId 相同时，第一方保留、应用模型被忽略', () async {
+    test('组装期去重：自定义模型 id 与应用模型 id 相同时，第一方保留、应用模型被忽略', () async {
       await ModelStore.instance.setCustomRemoteModels(const [
         RemoteModelRecord(
-          id: 'x@com.a',
+          id: 'same-id',
           name: 'custom-x',
           baseUrl: 'http://127.0.0.1:3',
         ),
       ]);
-      await locator.addAppModel(appModel('com.a', 'x'));
+      await locator.addAppModel(appModel('com.a', 'same-id'));
 
       final hits = (await locator.getLlmModelList())
-          .where((m) => m.id == 'x@com.a')
+          .where((m) => m.id == 'same-id')
           .toList();
       expect(hits, hasLength(1));
       expect(hits.single.source, LlmModelSource.custom);
@@ -378,11 +359,11 @@ void main() {
       ]);
       await locator.addAppModel(appModel('com.a', 'a-on'));
       await locator.addAppModel(appModel('com.a', 'a-off'));
-      await locator.toggleAppModelDisabled('a-off@com.a');
+      await locator.toggleAppModelDisabled('a-off');
 
       final ids = await locator.collectModelIds();
 
-      expect(ids, containsAll(['c-on', 'c-off', 'a-on@com.a', 'a-off@com.a']));
+      expect(ids, containsAll(['c-on', 'c-off', 'a-on', 'a-off']));
       // 平台模型对外是 12 位 hex（启用与禁用各一个）。
       final hexIds = ids.where(RegExp(r'^[0-9a-f]{12}$').hasMatch);
       expect(hexIds, hasLength(2));

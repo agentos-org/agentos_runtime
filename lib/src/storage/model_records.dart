@@ -1,4 +1,3 @@
-import 'package:agentos_api/agentos_api.dart' show AppModelId;
 import 'package:hive/hive.dart';
 
 import '../model/model_provider.dart';
@@ -177,6 +176,10 @@ class RemoteModelRecord {
 /// 供模型管理 UI 按"应用模型"独立分类展示。第三方应用通过 ModelKit API 注册模型，
 /// 应用注销时自动清理关联的模型记录。
 class AppModelRecord {
+  /// 模型 id：网关在注册时根据 `appBundleId + name` 生成的 12 位 hashid。
+  ///
+  /// 它是存储主键、`/modelkit/models` 里的 id，也是应用后续维护该模型
+  /// （更新 / 注销 / 启停）和路由寻址所用的 id；模型改名后保持不变。
   final String id;
   final String name;
   final String alias;
@@ -214,13 +217,6 @@ class AppModelRecord {
     required this.appBundleId,
     this.appName = '',
   });
-
-  /// 对外使用的完整模型 id：`localId@bundleId`。
-  ///
-  /// [id] 是应用在自己命名空间内注册的 localId，不同应用可以相同；
-  /// 存储主键、`/modelkit/models` 里的 id、路由寻址都使用这个值。
-  String get qualifiedId =>
-      AppModelId.qualify(bundleId: appBundleId, localId: id);
 }
 
 // ============================================================================

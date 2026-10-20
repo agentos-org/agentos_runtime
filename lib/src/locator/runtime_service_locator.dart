@@ -1159,8 +1159,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     }
 
     // 组装期兜底去重：id 相同时第一方优先于应用模型，同层先出现者保留。
-    // 正常情况下不会触发（app 用 qualifiedId，hex id 与之不会相同），触发说明
-    // 自定义模型 id 与其他模型冲突，需要提示而不是静默吞掉。
+    // 正常情况下不会触发（应用模型 hashid 由 bundleId + name 生成，与第一方 id 重复
+    // 的概率极低），触发说明 id 与其他模型冲突，需要提示而不是静默吞掉。
     final deduped = dedupeModelsById(modelList);
     for (final conflict in deduped.conflicts) {
       final key = '${conflict.id}|${conflict.dropped.source.name}|'
@@ -1197,7 +1197,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       ids.add(_remoteRecordToLlmModelInfo(remote, isCustom: true).id);
     }
     for (final app in store.appModels) {
-      ids.add(app.qualifiedId);
+      ids.add(app.id);
     }
     return ids;
   }
@@ -1243,9 +1243,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         app.inputModalities.contains(Modality.video);
     final legacyType = _legacyTypeFor(app.task, vision);
     return LlmModelInfo(
-      // 对外使用命名空间 id（localId@bundleId）：不同应用的 localId 可以相同，
-      // 且不会与 local/platform 的 12 位 hex id 冲突。
-      id: app.qualifiedId,
+      // 对外 id 就是网关注册时生成的 hashid。
+      id: app.id,
       name: app.name,
       alias: app.alias,
       provider: ModelProvider.adapter(app.provider),
@@ -1310,23 +1309,22 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     await ModelStore.instance.addAppModel(_appModelDataToRecord(model));
   }
 
-  /// [qualifiedId] 是 `localId@bundleId`（见 [AppModelData.qualifiedId]）。
+  /// [id] 是模型的 hashid（见 [AppModelData.id]）。
   @override
-  Future<bool> updateAppModel(String qualifiedId, AppModelData model) async {
-    return ModelStore.instance
-        .updateAppModel(qualifiedId, _appModelDataToRecord(model));
+  Future<bool> updateAppModel(String id, AppModelData model) async {
+    return ModelStore.instance.updateAppModel(id, _appModelDataToRecord(model));
   }
 
-  /// [qualifiedId] 是 `localId@bundleId`。
+  /// [id] 是模型的 hashid。
   @override
-  Future<bool> deleteAppModel(String qualifiedId) async {
-    return ModelStore.instance.deleteAppModel(qualifiedId);
+  Future<bool> deleteAppModel(String id) async {
+    return ModelStore.instance.deleteAppModel(id);
   }
 
-  /// [qualifiedId] 是 `localId@bundleId`。
+  /// [id] 是模型的 hashid。
   @override
-  Future<bool> toggleAppModelDisabled(String qualifiedId) async {
-    return ModelStore.instance.toggleAppModelDisabled(qualifiedId);
+  Future<bool> toggleAppModelDisabled(String id) async {
+    return ModelStore.instance.toggleAppModelDisabled(id);
   }
 
   @override
