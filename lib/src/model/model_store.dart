@@ -299,6 +299,48 @@ class ModelStore {
   List<AppModelRecord> _appModels = const [];
   bool _appModelsLoaded = false;
 
+  // Persisted registrations retain preferences; session ids alone determine
+  // which App-provided endpoints can currently be advertised.
+  Set<String>? _activeAppModelIds;
+  bool Function(String bundleId)? _appModelOwnerIsRunning;
+
+  void setAppModelLifecycleTracking(bool enabled, {bool Function(String bundleId)? isOwnerRunning}) {
+    _appModelOwnerIsRunning = enabled ? isOwnerRunning : null;
+    _activeAppModelIds = enabled ? <String>{} : null;
+    _notifyRemoteModelsChanged();
+  }
+
+  List<AppModelRecord> get availableAppModels {
+    final records = appModels;
+    final active = _activeAppModelIds;
+    return active == null
+        ? records
+        : records.where((model) => active.contains(model.id) && (_appModelOwnerIsRunning?.call(model.appBundleId) ?? true)).toList();
+  }
+
+  void _markAppModelRegistered(AppModelRecord model) {
+    if (_appModelOwnerIsRunning?.call(model.appBundleId) ?? true) {
+      _activeAppModelIds?.add(model.id);
+    } else {
+      _activeAppModelIds?.remove(model.id);
+    }
+  }
+
+  /// Called only when the last backend instance stops or exits. Registered
+  /// bundle ids may retain mixed case even though installed ids are lowercase.
+  void deactivateAppModelsOfApp(String bundleId) {
+    final active = _activeAppModelIds;
+    if (active == null) return;
+    final key = bundleId.trim().toLowerCase();
+    var changed = false;
+    for (final model in appModels) {
+      if (model.appBundleId.trim().toLowerCase() == key) {
+        changed = active.remove(model.id) || changed;
+      }
+    }
+    if (changed) _notifyRemoteModelsChanged();
+  }
+
   /// 第三方应用注册的模型列表
   List<AppModelRecord> get appModels {
     _ensureAppModelsLoaded();
@@ -342,6 +384,7 @@ class ModelStore {
   Future<void> addAppModel(AppModelRecord model) async {
     _ensureAppModelsLoaded();
     _appModels = [..._appModels, model];
+    _markAppModelRegistered(model);
     await _persistAppModels();
     _notifyRemoteModelsChanged();
   }
@@ -354,6 +397,7 @@ class ModelStore {
     if (index == -1) return false;
     list[index] = updated;
     _appModels = list;
+    _markAppModelRegistered(updated);
     await _persistAppModels();
     _notifyRemoteModelsChanged();
     return true;
@@ -366,6 +410,7 @@ class ModelStore {
     final index = list.indexWhere((m) => m.id == id);
     if (index == -1) return false;
     list.removeAt(index);
+    _activeAppModelIds?.remove(id);
     _appModels = list;
     await _persistAppModels();
     _notifyRemoteModelsChanged();

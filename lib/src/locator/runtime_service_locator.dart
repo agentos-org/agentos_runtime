@@ -1154,7 +1154,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     }
 
     // 追加第三方应用注册的模型
-    for (final appModel in store.appModels.where((m) => !m.isDisabled)) {
+    for (final appModel in store.availableAppModels.where((m) => !m.isDisabled)) {
       modelList.add(_appRecordToLlmModelInfo(appModel));
     }
 
