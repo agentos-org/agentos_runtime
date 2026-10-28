@@ -9,6 +9,7 @@ import 'package:path/path.dart' as path;
 
 import '../../host/runtime_host.dart';
 import '../../logging/app_logger.dart';
+import '../process_registry.dart';
 
 /// Harness sidecar 状态
 enum HarnessServerState { stopped, starting, running, error }
@@ -73,6 +74,7 @@ class HarnessServerService {
   final _statusController = StreamController<HarnessServerStatus>.broadcast();
 
   Process? _serverProcess;
+  Future<void>? _processExitCleanup;
   bool _isRunning = false;
   bool _disposed = false;
   int _currentPort = defaultPort;
@@ -193,8 +195,9 @@ class HarnessServerService {
           !await _isPortAvailable(remotePort)) {
         throw StateError('Harness remote port is invalid or occupied');
       }
-      if (!await File(path.join(bundle.rootPath, 'ui', 'index.html'))
-          .exists()) {
+      if (!await File(
+        path.join(bundle.rootPath, 'ui', 'index.html'),
+      ).exists()) {
         throw StateError('Harness shared WebUI is missing from the bundle');
       }
       final socketPath = Platform.environment['HARNESS_REMOTE_SOCKET'];
@@ -212,7 +215,8 @@ class HarnessServerService {
             timeout: const Duration(seconds: 2),
           );
         } on SocketException catch (error) {
-          if (error.osError?.errorCode != 111 && error.osError?.errorCode != 61) {
+          if (error.osError?.errorCode != 111 &&
+              error.osError?.errorCode != 61) {
             rethrow;
           }
         }
@@ -268,6 +272,13 @@ class HarnessServerService {
       workingDirectory: bundle.rootPath,
     );
     _serverProcess = process;
+    // Persist ownership so a host crash cannot leave a listener carrying the
+    // previous instance's internal bearer token behind on the next startup.
+    await ProcessRegistry.instance.registerProcess(
+      pid: process.pid,
+      port: _currentPort,
+      processType: ProcessType.harnessServer,
+    );
 
     process.stdout
         .transform(utf8.decoder)
@@ -275,7 +286,8 @@ class HarnessServerService {
     process.stderr
         .transform(utf8.decoder)
         .listen((data) => _routeProcessLog(data, isError: true));
-    process.exitCode.then((code) {
+    _processExitCleanup = process.exitCode.then((code) async {
+      await ProcessRegistry.instance.unregisterProcess(process.pid);
       if (_serverProcess != process) return;
       _serverProcess = null;
       _isRunning = false;
@@ -322,6 +334,7 @@ class HarnessServerService {
 
   Future<void> stopServer() async {
     final process = _serverProcess;
+    final exitCleanup = _processExitCleanup;
     _serverProcess = null;
     _isRunning = false;
     if (process != null) {
@@ -332,6 +345,12 @@ class HarnessServerService {
         try {
           process.kill(ProcessSignal.sigkill);
         } catch (_) {}
+      } finally {
+        if (exitCleanup != null) {
+          await exitCleanup;
+        } else {
+          await ProcessRegistry.instance.unregisterProcess(process.pid);
+        }
       }
     }
     if (!_disposed) {
@@ -349,7 +368,10 @@ class HarnessServerService {
     if (!_isRunning) return false;
     try {
       final response = await http
-          .get(Uri.parse('$apiBaseUrl/healthz'))
+          .get(
+            Uri.parse('$apiBaseUrl/v1/threads'),
+            headers: {'authorization': 'Bearer $_internalBearerToken'},
+          )
           .timeout(const Duration(seconds: 5));
       return response.statusCode == 200;
     } catch (_) {
@@ -395,7 +417,10 @@ class HarnessServerService {
       if (_serverProcess != process) return false;
       try {
         final response = await http
-            .get(Uri.parse('$apiBaseUrl/healthz'))
+            .get(
+              Uri.parse('$apiBaseUrl/v1/threads'),
+              headers: {'authorization': 'Bearer $_internalBearerToken'},
+            )
             .timeout(const Duration(seconds: 2));
         if (response.statusCode == 200) return true;
       } catch (_) {}

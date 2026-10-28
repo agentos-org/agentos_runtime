@@ -11,7 +11,8 @@ import '../model/model_repository.dart' show ModelTask;
 enum ProcessType {
   llamaServer('llama-server', 'LLM 服务'),
   whisperServer('whisper-server', '语音识别服务'),
-  ttsServer('qwen3-tts-server', '语音合成服务');
+  ttsServer('qwen3-tts-server', '语音合成服务'),
+  harnessServer('agentos-harness-server', 'Harness 服务');
 
   final String processName;
   final String displayName;
