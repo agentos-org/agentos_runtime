@@ -148,23 +148,27 @@ class GatewayHost {
   /// This is intentionally not part of the public service locator contract.
   String? get harnessAgentosToken => _harnessAgentosToken;
 
-  /// Bundle IDs currently authorized to use HarnessKit through this host.
+  /// Bundle IDs with an explicit HarnessKit tool policy or client override.
+  ///
+  /// AppKit registration grants access to the shared runtime independently.
   Set<String> get harnessKitBundles => <String>{
     ..._harnessKitClientRegistry.registeredBundleIds,
     ..._harnessKitAppToolkits.keys,
     if (_enableHarness) defaultHarnessKitBundleId,
   };
 
-  /// Authorizes an opted-in App to use the shared HarnessKit runtime.
+  /// Configures the tool policy for an App using the shared HarnessKit runtime.
   ///
-  /// This registers an App identity only; it does not start another process.
+  /// This does not grant or revoke HarnessKit access. Every valid AppKit
+  /// bundle can use the shared runtime. `toolkitEnabled: false` forces an empty
+  /// tool allow-list for that bundle's run requests.
   void registerHarnessKitApp(String bundleId, {bool toolkitEnabled = true}) {
     _validateHarnessKitBundleId(bundleId);
     if (bundleId == defaultHarnessKitBundleId) return;
     _harnessKitAppToolkits[bundleId] = toolkitEnabled;
   }
 
-  /// Revokes an App's access to the shared HarnessKit runtime.
+  /// Removes an App-specific HarnessKit tool policy.
   void unregisterHarnessKitApp(String bundleId) {
     _harnessKitAppToolkits.remove(bundleId);
   }

@@ -142,42 +142,20 @@ await runtime.stop();
 
 ## App 使用 HarnessKit
 
-HarnessKit 随 AgentOS Runtime 启动为唯一的 Harness 进程和 runtime。安装型进程 App 在
-`app.json` 中声明 `harnessKit` 且健康检查通过后，AppDaemon 只会把它的 AppKit `bundleId`
-登记到 Gateway；它不会创建新的 Harness 进程。内置 Harness App 和这些接入 App 都通过
-标准 `/harnesskit/*` API 并发访问同一个 runtime 和数据库，Gateway 按已认证的 AppKit
-`bundleId` 隔离外部 App 的线程、运行结果和事件访问；内置 Harness 与侧边栏继续共享默认空间
-中的现有记录。升级前没有记录 App 归属的旧线程保留在默认空间，不会自动迁移到外部 App。
-App 自己不需要实现 Harness HTTP/SSE 服务：
+HarnessKit 随 AgentOS Runtime 启动为唯一的 Harness 进程和 runtime。任何完成 AppKit 注册的
+App 都可通过标准 `/harnesskit/*` API 访问这个共享 runtime 和数据库，无需额外声明或登记。
+Gateway 按 AppKit token 对应的 `bundleId` 隔离外部 App 的线程、运行结果和事件访问；内置
+Harness 与侧边栏继续共享默认空间中的现有记录。升级前没有记录 App 归属的旧线程保留在默认空间，
+不会自动迁移到外部 App。
+App 自己不需要实现 Harness HTTP/SSE 服务，也不需要在 `app.json` 中声明 `harnessKit`。
 
-```json
-{
-  "manifestVersion": 1,
-  "architecture": "any",
-  "appType": "process",
-  "bundleId": "com.example.crm",
-  "name": "CRM",
-  "version": "1.0.0",
-  "run": {
-    "type": "process",
-    "entry": "server.js",
-    "port": 8080,
-    "healthCheck": "/health"
-  },
-  "harnessKit": {}
-}
-```
-
-Harness 引擎是宿主级共享状态，只有内置 Harness App 可以通过引擎菜单切换；切换后，所有
-接入 App 后续请求都会进入新引擎，HTTP API 保持不变。请求的 AppKit `bundleId` 会作为 actor
-身份传入 Harness，并用于隔离线程记录。App 可在每次请求中通过 `toolPolicy` 限制工具，并通过
+Harness 引擎是宿主级共享状态。所有 App 均可查询当前引擎；切换引擎和全局运维快照仍受宿主管理
+权限限制。切换后，所有 App 后续请求都会进入新引擎，HTTP API 保持不变。请求的 AppKit `bundleId`
+会作为 actor 身份传入 Harness，并用于隔离线程记录。App 可在每次请求中通过 `toolPolicy` 限制工具，并通过
 `llmConfigOverride` 提供该请求的模型配置。宿主唯一 runtime 管理 ToolKit 目录；设置
-`harnessKit.toolkit: false` 会让该 App 的每次运行请求强制使用空的工具 allow-list，开启时
-仍可通过 `toolPolicy` 按请求限制工具。停止或卸载 App 只会撤销其 HarnessKit 访问权限，
-不会停止共享 runtime 或删除共享 Harness 数据。
-
-没有声明 `harnessKit` 的 App 不会自动获得 HarnessKit 访问权限。自定义 AgentOS 宿主仍可通过
-`HarnessKitClientRegistry` 注入自己的 HarnessKit client。
+`harnessKit.toolkit: false` 可让宿主为特定 App 配置空的工具 allow-list；所有 App 仍可通过
+`toolPolicy` 按请求限制工具。自定义 AgentOS 宿主仍可通过 `HarnessKitClientRegistry` 注入
+自己的 HarnessKit client。
 
 ## 运行配置 `RuntimeConfig`
 

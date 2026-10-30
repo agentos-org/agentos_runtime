@@ -178,7 +178,7 @@ await runtime.stop();
 1. **API Gateway** (`GatewayHost`) — failure (port taken) fails the whole startup
 2. **Agent Server** (liteagent server)
 3. **OpenTool Daemon**
-4. **HarnessKit** (one host-managed process and runtime shared by the built-in Harness and opted-in process Apps)
+4. **HarnessKit** (one host-managed process and runtime shared by the built-in Harness and AppKit-registered Apps)
 5. **Embedding service** (started asynchronously; non-core dependency; can be disabled by profile)
 
 Local model services started on demand (`llama` / `whisper` / `tts`) are driven by `ModelStore` and reclaimed uniformly on shutdown.

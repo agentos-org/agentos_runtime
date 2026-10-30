@@ -54,7 +54,7 @@ class _HarnessBundle {
 /// AgentOS-managed HarnessKit runtime.
 ///
 /// AgentOS owns one host-wide Harness process and database. The built-in
-/// Harness and opted-in process Apps are routed to it by the Gateway; App
+/// Harness and AppKit-registered Apps are routed to it by the Gateway; App
 /// backends never implement the HarnessKit HTTP contract. The sidecar binds
 /// loopback only.
 class HarnessServerService {
