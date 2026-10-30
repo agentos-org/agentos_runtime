@@ -152,10 +152,9 @@ App 自己不需要实现 Harness HTTP/SSE 服务，也不需要在 `app.json` �
 Harness 引擎是宿主级共享状态。所有 App 均可查询当前引擎；切换引擎和全局运维快照仍受宿主管理
 权限限制。切换后，所有 App 后续请求都会进入新引擎，HTTP API 保持不变。请求的 AppKit `bundleId`
 会作为 actor 身份传入 Harness，并用于隔离线程记录。App 可在每次请求中通过 `toolPolicy` 限制工具，并通过
-`llmConfigOverride` 提供该请求的模型配置。宿主唯一 runtime 管理 ToolKit 目录；设置
-`harnessKit.toolkit: false` 可让宿主为特定 App 配置空的工具 allow-list；所有 App 仍可通过
-`toolPolicy` 按请求限制工具。自定义 AgentOS 宿主仍可通过 `HarnessKitClientRegistry` 注入
-自己的 HarnessKit client。
+`llmConfigOverride` 提供该请求的模型配置。宿主唯一 runtime 管理 ToolKit 目录；调用方可在
+每次请求中通过 `toolPolicy.allowedToolIds` 限制本次执行可用的工具。自定义 AgentOS 宿主仍可通过
+`HarnessKitClientRegistry` 注入自己的 HarnessKit client。
 
 ## 运行配置 `RuntimeConfig`
 

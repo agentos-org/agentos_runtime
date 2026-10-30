@@ -148,45 +148,7 @@ class GatewayHost {
   /// This is intentionally not part of the public service locator contract.
   String? get harnessAgentosToken => _harnessAgentosToken;
 
-  /// Bundle IDs with an explicit HarnessKit tool policy or client override.
-  ///
-  /// AppKit registration grants access to the shared runtime independently.
-  Set<String> get harnessKitBundles => <String>{
-    ..._harnessKitClientRegistry.registeredBundleIds,
-    ..._harnessKitAppToolkits.keys,
-    if (_enableHarness) defaultHarnessKitBundleId,
-  };
-
-  /// Configures the tool policy for an App using the shared HarnessKit runtime.
-  ///
-  /// This does not grant or revoke HarnessKit access. Every valid AppKit
-  /// bundle can use the shared runtime. `toolkitEnabled: false` forces an empty
-  /// tool allow-list for that bundle's run requests.
-  void registerHarnessKitApp(String bundleId, {bool toolkitEnabled = true}) {
-    _validateHarnessKitBundleId(bundleId);
-    if (bundleId == defaultHarnessKitBundleId) return;
-    _harnessKitAppToolkits[bundleId] = toolkitEnabled;
-  }
-
-  /// Removes an App-specific HarnessKit tool policy.
-  void unregisterHarnessKitApp(String bundleId) {
-    _harnessKitAppToolkits.remove(bundleId);
-  }
-
-  void _validateHarnessKitBundleId(String bundleId) {
-    if (bundleId.trim() != bundleId ||
-        !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$').hasMatch(bundleId)) {
-      throw ArgumentError.value(
-        bundleId,
-        'bundleId',
-        'is not a safe bundle ID',
-      );
-    }
-  }
-
   /// Registers an explicit client override for custom Gateway hosts.
-  /// AgentOS-managed Apps use [registerHarnessKitApp] and share the host
-  /// runtime instead.
   void registerHarnessKitClient({
     required String bundleId,
     required HarnessKitClient client,
@@ -217,7 +179,6 @@ class GatewayHost {
   HarnessKitClient? _managedHarnessKitClient;
   final HarnessKitClientRegistry _harnessKitClientRegistry =
       HarnessKitClientRegistry();
-  final Map<String, bool> _harnessKitAppToolkits = <String, bool>{};
 
   /// 初始化网关服务
   ///
@@ -344,7 +305,6 @@ class GatewayHost {
         gatewayPort: _port,
         harnessKitClient: harnessKitClient,
         harnessKitClientRegistry: _harnessKitClientRegistry,
-        harnessKitAppToolkits: _harnessKitAppToolkits,
         onAuthKitReady: (service) {
           _authKitService = service;
         },
