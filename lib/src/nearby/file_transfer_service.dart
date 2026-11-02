@@ -22,7 +22,23 @@ class _SendSessionMeta {
   final int peerPort;
   String? remoteSessionId;
 
-  _SendSessionMeta({required this.peerHost, required this.peerPort});
+  /// 对端可能使用的来源地址（连接目标地址 + 实际连接到的远端地址）。
+  /// 用于校验"对端取消"通知确实来自本次传输的接收方。
+  final Set<String> peerAddresses;
+
+  _SendSessionMeta({required this.peerHost, required this.peerPort})
+      : peerAddresses = {peerHost};
+}
+
+/// 接收会话的元信息，用于接收方主动取消时通知发送方。
+class _ReceiveSessionMeta {
+  final String senderHost;
+  final int senderPort;
+
+  const _ReceiveSessionMeta({
+    required this.senderHost,
+    required this.senderPort,
+  });
 }
 
 /// File transfer service using LocalSend-compatible HTTPS protocol.
@@ -43,6 +59,7 @@ class FileTransferService {
 
   final Map<String, TransferSession> _activeSessions = {};
   final Map<String, _SendSessionMeta> _sendSessionMetas = {};
+  final Map<String, _ReceiveSessionMeta> _receiveSessionMetas = {};
   final Set<String> _cancelledTransferIds = {};
   final _incomingController =
       StreamController<PendingTransferRequest>.broadcast();
@@ -54,15 +71,18 @@ class FileTransferService {
   final Set<String> _allowedBundleIds = {};
 
   bool _running = false;
+  final int _port;
 
   FileTransferService({
     required this.peerDiscoveryService,
     required TlsCertificateManager certManager,
     required String saveBaseDir,
     AvatarProvider? avatarProvider,
+    int port = 53417,
   })  : _certManager = certManager,
         _avatarProvider = avatarProvider,
-        _saveBaseDir = saveBaseDir;
+        _saveBaseDir = saveBaseDir,
+        _port = port;
 
   bool get isRunning => _running;
   int get serverPort => _httpServer?.port ?? 0;
@@ -120,13 +140,14 @@ class FileTransferService {
       certManager: _certManager,
       saveBaseDir: _saveBaseDir,
       avatarProvider: _avatarProvider,
-      port: 53417,
+      port: _port,
       onTransferRequest: _handleIncomingRequest,
       onPairingRequest: _handlePairingRequest,
       onFileReceived: _handleFileReceived,
       onProgress: _handleReceiveProgress,
       onTransferError: _handleTransferError,
       onSessionCancelled: _handleSessionCancelled,
+      onSendSessionCancelled: _handleSendSessionCancelledByPeer,
     );
 
     try {
@@ -152,10 +173,12 @@ class FileTransferService {
     for (final session in _activeSessions.values) {
       if (session.state == TransferState.transferring ||
           session.state == TransferState.preparing) {
+        session.cancelSource = TransferCancelSource.local;
         session.state = TransferState.cancelled;
         _progressController.add(session);
       }
     }
+    _receiveSessionMetas.clear();
 
     _logger.info('FileTransferService stopped');
   }
@@ -221,9 +244,14 @@ class FileTransferService {
     try {
       await _executeSendProtocol(session, peer);
     } catch (e) {
-      session.state = TransferState.failed;
-      session.errorMessage = e.toString();
-      _progressController.add(session);
+      // 已被取消（本机或对端）的会话不应被后续的连接错误覆盖为失败。
+      if (session.state != TransferState.cancelled) {
+        session.state = TransferState.failed;
+        session.errorMessage = e.toString();
+        _progressController.add(session);
+      }
+      _cancelledTransferIds.remove(transferId);
+      _sendSessionMetas.remove(transferId);
       _logger.warning('Transfer $transferId failed: $e');
     }
 
@@ -331,6 +359,8 @@ class FileTransferService {
             {};
 
     meta.remoteSessionId = remoteSessionId;
+    final connectedAddress = prepareResponse.connectionInfo?.remoteAddress.address;
+    if (connectedAddress != null) meta.peerAddresses.add(connectedAddress);
 
     if (remoteSessionId == null || fileTokens.isEmpty) {
       session.state = TransferState.completed;
@@ -404,6 +434,13 @@ class FileTransferService {
         _logger.info('Upload of ${fileInfo.fileName} interrupted by cancel');
         break;
       } catch (e) {
+        // 取消（尤其是接收方取消）会让连接被断开，此时的网络错误不是"失败"。
+        if (session.state == TransferState.cancelled ||
+            _cancelledTransferIds.contains(session.transferId)) {
+          _logger.info(
+              'Upload of ${fileInfo.fileName} ended after cancel: $e');
+          break;
+        }
         _logger.warning('Failed to upload file ${fileInfo.fileName}: $e');
         session.fileStates[fileInfo.fileName] = FileTransferState.failed;
         session.state = TransferState.failed;
@@ -512,6 +549,7 @@ class FileTransferService {
       return false;
     }
     _cancelledTransferIds.add(transferId);
+    session.cancelSource = TransferCancelSource.local;
     session.state = TransferState.cancelled;
     _progressController.add(session);
 
@@ -529,20 +567,72 @@ class FileTransferService {
   /// Cancel an active receive session (initiated by the receiver).
   ///
   /// Marks the local session as cancelled, notifies the progress stream,
-  /// and cleans up the HTTP server session so subsequent uploads from the
-  /// sender fail.
+  /// tells the sender the receiver cancelled, and then tears down the HTTP
+  /// server session (aborting any in-flight upload and deleting the partial
+  /// file).
+  ///
+  /// The sender is notified *before* the connection is dropped so that it can
+  /// tell "the receiver cancelled" apart from a plain network failure.
   Future<bool> cancelReceiveSession(String sessionId) async {
     final session = _activeSessions[sessionId];
     if (session == null) return false;
-    if (session.state == TransferState.completed ||
-        session.state == TransferState.cancelled) {
-      return false;
-    }
+    if (_isTerminal(session)) return false;
+
+    session.cancelSource = TransferCancelSource.local;
     session.state = TransferState.cancelled;
     _progressController.add(session);
+
+    final meta = _receiveSessionMetas.remove(sessionId);
+    final client = _httpClient;
+    if (meta != null && client != null) {
+      await _sendCancel(client, meta.senderHost, meta.senderPort, sessionId)
+          .timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
+
     _httpServer?.cancelActiveSession(sessionId);
     _logger.info('Receive session $sessionId cancelled by receiver');
     return true;
+  }
+
+  static bool _isTerminal(TransferSession session) =>
+      session.state == TransferState.completed ||
+      session.state == TransferState.failed ||
+      session.state == TransferState.cancelled;
+
+  /// 对端（接收方）通知取消了本机发起的发送。
+  ///
+  /// 将发送会话标记为 cancelled（来源为对端），并让发送循环在下一个数据块停止；
+  /// 同时移除会话元信息，避免再向对端回传一次 cancel。
+  void _handleSendSessionCancelledByPeer(
+      String remoteSessionId, String remoteAddress) {
+    String? transferId;
+    _SendSessionMeta? meta;
+    for (final entry in _sendSessionMetas.entries) {
+      if (entry.value.remoteSessionId == remoteSessionId) {
+        transferId = entry.key;
+        meta = entry.value;
+        break;
+      }
+    }
+    if (transferId == null || meta == null) return;
+
+    if (!meta.peerAddresses.contains(remoteAddress)) {
+      _logger.warning(
+        'Ignoring cancel for session $remoteSessionId from unexpected '
+        'address $remoteAddress (expected ${meta.peerAddresses})',
+      );
+      return;
+    }
+
+    final session = _activeSessions[transferId];
+    if (session == null || _isTerminal(session)) return;
+
+    _cancelledTransferIds.add(transferId);
+    _sendSessionMetas.remove(transferId);
+    session.cancelSource = TransferCancelSource.peer;
+    session.state = TransferState.cancelled;
+    _progressController.add(session);
+    _logger.info('Send session $transferId cancelled by receiver');
   }
 
   // --- Receive handlers ---
@@ -574,6 +664,10 @@ class FileTransferService {
         targetDeviceId: request.senderFingerprint,
         bundleId: request.bundleId ?? '',
         files: transferFiles,
+      );
+      _receiveSessionMetas[request.sessionId] = _ReceiveSessionMeta(
+        senderHost: request.senderHost,
+        senderPort: request.senderPort,
       );
       return TransferDecision.accept;
     }
@@ -610,7 +704,13 @@ class FileTransferService {
         ));
         final decision = await completer.future.timeout(
           const Duration(seconds: 60),
-          onTimeout: () => TransferDecision.decline,
+          onTimeout: () {
+            // 让 PendingTransferRequest.accepted 也随之结束（视为拒绝）。
+            if (!completer.isCompleted) {
+              completer.complete(TransferDecision.decline);
+            }
+            return TransferDecision.decline;
+          },
         );
         if (decision == TransferDecision.accept) {
           _createReceiveSession();
@@ -622,7 +722,8 @@ class FileTransferService {
   void _handleFileReceived(String sessionId, String fileId, String path) {
     _logger.info('File received in session $sessionId: $path');
     final session = _activeSessions[sessionId];
-    if (session != null) {
+    // 已取消/已结束的会话不再被迟到的完成事件改写。
+    if (session != null && !_isTerminal(session)) {
       session.fileStates[fileId] = FileTransferState.completed;
       session.fileProgress[fileId] = 1.0;
       final total = session.files.length;
@@ -632,6 +733,7 @@ class FileTransferService {
       if (done >= total) {
         session.state = TransferState.completed;
         session.progress = 1.0;
+        _receiveSessionMetas.remove(sessionId);
       }
       _progressController.add(session);
     }
@@ -641,6 +743,8 @@ class FileTransferService {
       String sessionId, String fileId, double progress) {
     final session = _activeSessions[sessionId];
     if (session == null) return;
+    // 已取消/已结束的会话不再被迟到的进度事件改回"传输中"。
+    if (_isTerminal(session)) return;
     session.fileProgress[fileId] = progress;
     session.fileStates[fileId] = FileTransferState.transferring;
     session.state = TransferState.transferring;
@@ -664,7 +768,9 @@ class FileTransferService {
         session.state == TransferState.cancelled) {
       return;
     }
+    session.cancelSource = TransferCancelSource.peer;
     session.state = TransferState.cancelled;
+    _receiveSessionMetas.remove(sessionId);
     _progressController.add(session);
     _logger.info('Receive session $sessionId cancelled by sender');
   }
@@ -740,10 +846,31 @@ class PendingTransferRequest {
       (targetBundleId != null && targetBundleId!.isNotEmpty);
 
   /// Accept the transfer (call from UI when policy is prompt).
-  void accept() => decisionCompleter?.complete(TransferDecision.accept);
+  ///
+  /// Idempotent: calls after a decision was made (or the request timed out)
+  /// are ignored.
+  void accept() => _decide(TransferDecision.accept);
 
   /// Decline the transfer (call from UI when policy is prompt).
-  void decline() => decisionCompleter?.complete(TransferDecision.decline);
+  ///
+  /// Idempotent: calls after a decision was made (or the request timed out)
+  /// are ignored.
+  void decline() => _decide(TransferDecision.decline);
+
+  void _decide(TransferDecision decision) {
+    final completer = decisionCompleter;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(decision);
+    }
+  }
+
+  /// Completes with `true` once the transfer is accepted, `false` when it is
+  /// declined or times out. Auto-accepted requests resolve to `true` right away.
+  Future<bool> get accepted {
+    final completer = decisionCompleter;
+    if (completer == null) return Future<bool>.value(true);
+    return completer.future.then((d) => d == TransferDecision.accept);
+  }
 }
 
 class PendingFileEntry {

@@ -76,6 +76,19 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   final _peerEventProxy = StreamController<PeerDeviceEvent>.broadcast();
   StreamSubscription<PeerDeviceEvent>? _peerEventPipe;
 
+  /// 接收策略由定位器持有：宿主可能在附近传输服务创建之前设置策略，
+  /// 服务也会随开关被销毁/重建，策略不能跟着服务一起丢失。
+  /// key 为 bundleId，null 对应 [_defaultReceivePolicyKey]。
+  static const String _defaultReceivePolicyKey = '_default';
+  final Map<String, FileReceivePolicy> _receivePolicies = {};
+
+  /// 文件传输相关事件流的稳定代理：订阅者拿到的流不随服务重建而失效。
+  final _pendingTransferProxy =
+      StreamController<PendingTransferRequest>.broadcast();
+  final _fileProgressProxy = StreamController<TransferSession>.broadcast();
+  final _pairingProxy = StreamController<PendingPairingRequest>.broadcast();
+  final List<StreamSubscription<dynamic>> _fileServicePipes = [];
+
   /// Current user profile (synchronous access for local queries).
   UserProfile? get userProfile => _userProfile;
 
@@ -164,14 +177,19 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       }
 
       final saveDir = _saveDirectory ?? _defaultDownloadsDir;
-      _fileTransferService?.stop();
-      _fileTransferService = FileTransferService(
+      _retireFileTransferService(_fileTransferService);
+      final service = FileTransferService(
         peerDiscoveryService: _peerDiscoveryService!,
         certManager: _tlsCertManager!,
         saveBaseDir: saveDir,
         avatarProvider: _avatarProvider,
       );
-      await _fileTransferService!.start();
+      _fileTransferService = service;
+
+      // 服务开始监听前先恢复接收策略并接上事件代理，避免出现策略缺省(自动接收)的窗口。
+      _applyReceivePolicies(service);
+      _attachFileServicePipes(service);
+      await service.start();
 
       _fileTransferService!.setLocalDeviceInfo(
         fingerprint: _deviceFingerprint,
@@ -184,7 +202,49 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       _peerEventPipe?.cancel();
       _peerDiscoveryService?.dispose();
       _peerDiscoveryService = null;
+      _retireFileTransferService(null);
       _fileTransferService = null;
+    }
+  }
+
+  /// 把已保存的接收策略应用到（新建的）文件传输服务。
+  void _applyReceivePolicies(FileTransferService service) {
+    for (final entry in _receivePolicies.entries) {
+      service.setReceivePolicy(
+        entry.value,
+        bundleId: entry.key == _defaultReceivePolicyKey ? null : entry.key,
+      );
+    }
+  }
+
+  /// 将服务的事件流转发到定位器持有的稳定代理流。
+  void _attachFileServicePipes(FileTransferService service) {
+    _fileServicePipes
+      ..add(service.pendingTransferStream.listen(_pendingTransferProxy.add))
+      ..add(service.progressStream.listen(_fileProgressProxy.add))
+      ..add(service.pairingRequestStream.listen(_pairingProxy.add));
+  }
+
+  /// 停用旧的文件传输服务并断开其事件管道。
+  ///
+  /// 管道要等 `stop()` 完成之后才断开：停止时服务会为进行中的会话发出
+  /// cancelled 事件，这些事件仍需转发给订阅者（通知、历史记录等）。
+  void _retireFileTransferService(FileTransferService? service) {
+    final pipes = List<StreamSubscription<dynamic>>.of(_fileServicePipes);
+    _fileServicePipes.clear();
+
+    Future<void> cancelPipes() async {
+      // 让已排队的事件先投递完毕。
+      await Future<void>.delayed(Duration.zero);
+      for (final pipe in pipes) {
+        await pipe.cancel();
+      }
+    }
+
+    if (service == null) {
+      unawaited(cancelPipes());
+    } else {
+      unawaited(service.stop().whenComplete(cancelPipes));
     }
   }
 
@@ -200,7 +260,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     _peerEventPipe = null;
     _peerDiscoveryService?.dispose();
     _peerDiscoveryService = null;
-    _fileTransferService?.stop();
+    _retireFileTransferService(_fileTransferService);
     _fileTransferService = null;
   }
 
@@ -355,18 +415,21 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   /// Transfer progress stream for UI monitoring.
   @override
   Stream<TransferSession>? get fileTransferProgressStream =>
-      _fileTransferService?.progressStream;
+      _fileProgressProxy.stream;
 
   /// Raw pending transfer request stream (includes accept/decline callbacks).
   /// Also triggers automatic receive-history recording on transfer completion.
+  ///
+  /// 流由定位器持有，附近传输开关切换（服务重建）后订阅依旧有效。
   Stream<PendingTransferRequest>? get pendingTransferRequestStream =>
-      _fileTransferService?.pendingTransferStream.map((req) {
+      _pendingTransferProxy.stream.map((req) {
         _autoRecordReceiveHistory(req);
         return req;
       });
-  /// 配对请求事件流
+
+  /// 配对请求事件流（同样不随服务重建而失效）
   Stream<PendingPairingRequest>? get pairingRequestStream =>
-      _fileTransferService?.pairingRequestStream;
+      _pairingProxy.stream;
 
   /// 通过 HTTPS 向指定 IP 发送配对请求
   Future<PairingRequest?> sendPairingRequest({
@@ -490,12 +553,17 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
 
   @override
   void setReceivePolicy(FileReceivePolicy policy, {String? bundleId}) {
+    // 先保存再下发：附近传输服务可能尚未创建，或之后会被重建。
+    _receivePolicies[bundleId ?? _defaultReceivePolicyKey] = policy;
     _fileTransferService?.setReceivePolicy(policy, bundleId: bundleId);
   }
 
   @override
   FileReceivePolicy getReceivePolicy({String? bundleId}) {
-    return _fileTransferService?.getReceivePolicy(bundleId: bundleId) ??
+    if (bundleId != null && _receivePolicies.containsKey(bundleId)) {
+      return _receivePolicies[bundleId]!;
+    }
+    return _receivePolicies[_defaultReceivePolicyKey] ??
         FileReceivePolicy.autoAccept;
   }
 
@@ -509,7 +577,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
 
   @override
   Stream<IncomingTransferEvent> get incomingTransferStream =>
-      _fileTransferService?.pendingTransferStream.map((req) {
+      _pendingTransferProxy.stream.map((req) {
         if (!req.autoAccepted) {
           _pendingTransferRequests[req.sessionId] = req;
         }
@@ -529,13 +597,12 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
                   ))
               .toList(),
         );
-      }) ??
-      const Stream.empty();
+      });
 
   /// Auto-record receive history when an incoming transfer completes.
   void _autoRecordReceiveHistory(PendingTransferRequest req) {
     StreamSubscription<TransferSession>? sub;
-    sub = _fileTransferService?.progressStream.listen((session) {
+    sub = _fileProgressProxy.stream.listen((session) {
       if (session.transferId != req.sessionId) return;
       if (session.state == TransferState.completed ||
           session.state == TransferState.failed ||
@@ -544,6 +611,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         _writeReceiveHistory(req, session);
       }
     });
+    // 被拒绝/超时的请求不会产生接收会话，也就不会有终态事件：及时取消订阅。
+    unawaited(req.accepted.then((accepted) {
+      if (!accepted) sub?.cancel();
+    }));
   }
 
   void _writeReceiveHistory(

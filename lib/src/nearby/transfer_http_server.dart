@@ -114,6 +114,30 @@ class PendingPairingRequest {
 /// 配对请求回调：上层处理配对请求并返回是否同意
 typedef PairingRequestHandler = Future<bool> Function(PairingRequest request);
 
+/// 进行中的单个文件上传（接收侧）。
+///
+/// 持有请求体订阅，使得会话被取消/清理时可以真正中止数据接收，
+/// 而不是等待发送方把剩余内容全部发完。
+class _ActiveUpload {
+  StreamSubscription<List<int>>? subscription;
+  bool aborted = false;
+  DateTime lastActivity = DateTime.now();
+
+  /// 在请求体读完、出错或被中止时完成。
+  final Completer<void> done = Completer<void>();
+
+  /// 中止上传：停止读取请求体并唤醒等待者。可重复调用。
+  void abort() {
+    if (aborted) return;
+    aborted = true;
+    final sub = subscription;
+    if (sub != null) {
+      unawaited(sub.cancel().catchError((Object _) {}));
+    }
+    if (!done.isCompleted) done.complete();
+  }
+}
+
 /// HTTPS server that implements the LocalSend v2 file transfer protocol.
 ///
 /// Listens for prepare-upload and upload requests from peer AgentOS devices.
@@ -133,6 +157,13 @@ class TransferHttpServer {
   final void Function(String sessionId, String error)? _onTransferError;
   final void Function(String sessionId)? _onSessionCancelled;
 
+  /// 收到不属于本机接收会话的取消通知时回调。
+  ///
+  /// 典型场景：本机是发送方，对端（接收方）取消了正在进行的传输，
+  /// 参数为对端使用的 sessionId 与对端地址。
+  final void Function(String sessionId, String remoteAddress)?
+      _onSendSessionCancelled;
+
   HttpServer? _server;
   int _port;
 
@@ -141,6 +172,7 @@ class TransferHttpServer {
   String? _activeSessionSenderIp;
   final Map<String, String> _fileTokens = {}; // fileId -> token
   final Map<String, IncomingFileInfo> _sessionFiles = {}; // fileId -> info
+  final Set<_ActiveUpload> _activeUploads = {};
   Timer? _sessionTimeoutTimer;
   static const _sessionTimeout = Duration(minutes: 5);
 
@@ -178,6 +210,8 @@ class TransferHttpServer {
     void Function(String sessionId, String fileId, double progress)? onProgress,
     void Function(String sessionId, String error)? onTransferError,
     void Function(String sessionId)? onSessionCancelled,
+    void Function(String sessionId, String remoteAddress)?
+        onSendSessionCancelled,
     int port = 53417,
   })  : _certManager = certManager,
         _onTransferRequest = onTransferRequest,
@@ -188,6 +222,7 @@ class TransferHttpServer {
         _onProgress = onProgress,
         _onTransferError = onTransferError,
         _onSessionCancelled = onSessionCancelled,
+        _onSendSessionCancelled = onSendSessionCancelled,
         _port = port;
 
   Future<void> start() async {
@@ -442,28 +477,73 @@ class TransferHttpServer {
 
     _resetSessionTimeout();
 
+    // 登记进行中的上传：会话被取消/清理时可据此真正中止接收。
+    final upload = _ActiveUpload();
+    _activeUploads.add(upload);
+
+    String? savePath;
+    IOSink? sink;
+    // 文件已完整落盘并上报之后，后续（例如回写响应时对端已断开）的异常不能再删除该文件。
+    var received = false;
+
     // Save file to sandbox directory
     try {
-      final savePath = await _getSavePath(sessionId, fileInfo.fileName);
+      savePath = await _getSavePath(sessionId, fileInfo.fileName);
       final file = File(savePath);
       await file.parent.create(recursive: true);
 
-      final sink = file.openWrite();
+      // 准备保存路径期间会话可能已被取消/清理，此时不应再开始写入。
+      if (upload.aborted || _activeSessionId != sessionId) {
+        _activeUploads.remove(upload);
+        await _respondGone(request);
+        return;
+      }
+
+      final openedSink = file.openWrite();
+      sink = openedSink;
       int bytesReceived = 0;
       final totalSize = fileInfo.size;
 
-      await for (final chunk in request) {
-        sink.add(chunk);
-        bytesReceived += chunk.length;
-        if (totalSize > 0) {
-          final progress = bytesReceived / totalSize;
-          _onProgress?.call(sessionId, fileId, progress.clamp(0.0, 1.0));
-        }
+      upload.subscription = request.listen(
+        (chunk) {
+          if (upload.aborted) return;
+          upload.lastActivity = DateTime.now();
+          openedSink.add(chunk);
+          bytesReceived += chunk.length;
+          if (totalSize > 0) {
+            final progress = bytesReceived / totalSize;
+            _onProgress?.call(sessionId, fileId, progress.clamp(0.0, 1.0));
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!upload.done.isCompleted) {
+            upload.done.completeError(error, stackTrace);
+          }
+        },
+        onDone: () {
+          if (!upload.done.isCompleted) upload.done.complete();
+        },
+        cancelOnError: true,
+      );
+
+      await upload.done.future;
+
+      if (!upload.aborted) {
+        await sink.flush();
+        await sink.close();
       }
 
-      await sink.flush();
-      await sink.close();
+      // 读取期间（或落盘期间）会话被取消：丢弃残留文件，不再上报任何进度/完成。
+      if (upload.aborted) {
+        _activeUploads.remove(upload);
+        await _discardPartialFile(sink, savePath);
+        _logger.info('Upload aborted: ${fileInfo.fileName}');
+        await _respondGone(request);
+        return;
+      }
+      _activeUploads.remove(upload);
 
+      received = true;
       _onFileReceived?.call(sessionId, fileId, savePath);
 
       request.response.statusCode = HttpStatus.ok;
@@ -477,12 +557,57 @@ class TransferHttpServer {
         _cleanupSession();
       }
     } catch (e) {
+      _activeUploads.remove(upload);
+      upload.abort();
+
+      if (received) {
+        // 文件已完整保存，仅回写响应失败（对端已断开）：保留文件并照常收尾会话。
+        _logger.info('File ${fileInfo.fileName} saved, but responding failed: $e');
+        _fileTokens.remove(fileId);
+        if (_fileTokens.isEmpty) {
+          _cleanupSession();
+        }
+        return;
+      }
+
+      await _discardPartialFile(sink, savePath);
+
+      // 已被取消/清理的会话不再上报错误（状态已由取消流程决定）。
+      if (sessionId != _activeSessionId) {
+        _logger.info('Upload of ${fileInfo.fileName} ended after session was closed: $e');
+        await _respondGone(request);
+        return;
+      }
+
       _logger.warning('Error saving file ${fileInfo.fileName}: $e');
       _onTransferError?.call(sessionId, 'Failed to save ${fileInfo.fileName}: $e');
-      request.response.statusCode = HttpStatus.internalServerError;
-      request.response.write('Save failed: $e');
-      await request.response.close();
+      try {
+        request.response.statusCode = HttpStatus.internalServerError;
+        request.response.write('Save failed: $e');
+        await request.response.close();
+      } catch (_) {}
     }
+  }
+
+  /// 尽力返回 410 Gone（连接可能已被对端断开，忽略所有错误）。
+  Future<void> _respondGone(HttpRequest request) async {
+    try {
+      request.response.statusCode = HttpStatus.gone;
+      request.response.write('Transfer cancelled');
+      await request.response.close();
+    } catch (_) {}
+  }
+
+  /// 关闭写入流并删除未完成的文件（忽略所有错误）。
+  Future<void> _discardPartialFile(IOSink? sink, String? path) async {
+    try {
+      await sink?.close();
+    } catch (_) {}
+    if (path == null) return;
+    try {
+      final file = File(path);
+      if (await file.exists()) await file.delete();
+    } catch (_) {}
   }
 
   Future<void> _handleCancel(HttpRequest request) async {
@@ -495,10 +620,14 @@ class TransferHttpServer {
     final sessionId = payload?['sessionId'] as String? ??
         request.uri.queryParameters['sessionId'];
 
-    if (sessionId == _activeSessionId) {
-      _onTransferError?.call(sessionId!, 'Transfer cancelled by sender');
-      _onSessionCancelled?.call(sessionId!);
+    if (sessionId != null && sessionId == _activeSessionId) {
+      _onTransferError?.call(sessionId, 'Transfer cancelled by sender');
+      _onSessionCancelled?.call(sessionId);
       _cleanupSession();
+    } else if (sessionId != null) {
+      // 不是本机的接收会话：可能是对端（接收方）取消了本机发起的发送。
+      final remoteAddress = request.connectionInfo?.remoteAddress.address ?? '';
+      _onSendSessionCancelled?.call(sessionId, remoteAddress);
     }
 
     request.response.statusCode = HttpStatus.ok;
@@ -508,11 +637,21 @@ class TransferHttpServer {
   void _resetSessionTimeout() {
     _sessionTimeoutTimer?.cancel();
     _sessionTimeoutTimer = Timer(_sessionTimeout, () {
-      if (_activeSessionId != null) {
-        _logger.warning('Session $_activeSessionId timed out after ${_sessionTimeout.inMinutes}m, cleaning up');
-        _onTransferError?.call(_activeSessionId!, 'Session timed out');
-        _cleanupSession();
+      if (_activeSessionId == null) return;
+
+      // 长时间的大文件上传不应被会话超时打断：只要仍有上传在持续收到数据就续期。
+      final now = DateTime.now();
+      final hasLiveUpload = _activeUploads.any(
+        (u) => !u.aborted && now.difference(u.lastActivity) < _sessionTimeout,
+      );
+      if (hasLiveUpload) {
+        _resetSessionTimeout();
+        return;
       }
+
+      _logger.warning('Session $_activeSessionId timed out after ${_sessionTimeout.inMinutes}m, cleaning up');
+      _onTransferError?.call(_activeSessionId!, 'Session timed out');
+      _cleanupSession();
     });
   }
 
@@ -523,6 +662,13 @@ class TransferHttpServer {
     _activeSessionSenderIp = null;
     _fileTokens.clear();
     _sessionFiles.clear();
+
+    // 中止仍在进行的上传，避免会话结束后数据仍被继续接收并写盘。
+    final uploads = List<_ActiveUpload>.of(_activeUploads);
+    _activeUploads.clear();
+    for (final upload in uploads) {
+      upload.abort();
+    }
   }
 
   /// 取消指定的接收会话（由接收方主动触发）。
