@@ -85,6 +85,10 @@ class GatewayHost {
   /// Shared NotifyKit center. Available after [initialize].
   NotifyKitService? _notifyKitService;
 
+  /// Shared AppKit service. Lets the shell push events (for example
+  /// `notification.activated`) to Apps. Available after the gateway started.
+  AppKitService? _appKitService;
+
   /// 服务定位器
   late final RuntimeServiceLocator _serviceLocator;
   late final Future<KernelBootstrapResult> _bootstrapFuture;
@@ -143,6 +147,8 @@ class GatewayHost {
   AuthKitBridge? get authKitBridge => _authKitBridge;
 
   NotifyKitService? get notifyKitService => _notifyKitService;
+
+  AppKitService? get appKitService => _appKitService;
 
   /// Internal AppKit token used by the Harness sidecar to call ToolKit.
   /// This is intentionally not part of the public service locator contract.
@@ -317,6 +323,9 @@ class GatewayHost {
         notifyKitService: _notifyKitService,
         onNotifyKitReady: (service) {
           _notifyKitService = service;
+        },
+        onAppKitReady: (service) {
+          _appKitService = service;
         },
       );
 
