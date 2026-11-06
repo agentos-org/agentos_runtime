@@ -592,27 +592,44 @@ class AgentServerService {
       );
     }
 
-    for (final p in possiblePaths) {
-      final normalizedPath = path.normalize(p);
-      final file = File(normalizedPath);
-      if (await file.exists()) {
-        if (normalizedPath.contains(
-          '${path.separator}bundle${path.separator}bin${path.separator}',
-        )) {
-          final bundleDir = path.dirname(path.dirname(normalizedPath));
-          final nativeLibraryDir = Directory(path.join(bundleDir, 'lib'));
-          if (!await nativeLibraryDir.exists()) {
-            _logger.warning(
-              '忽略不完整的 agent_server CLI bundle（缺少 lib）: $bundleDir',
-            );
-            continue;
-          }
-        }
-        _libraryPath = path.dirname(normalizedPath);
-        return normalizedPath;
+    final resolvedPath = await resolveBinaryFromCandidates(possiblePaths);
+    if (resolvedPath == null) {
+      return null;
+    }
+
+    if (resolvedPath.contains(
+      '${path.separator}bundle${path.separator}bin${path.separator}',
+    )) {
+      final bundleDir = path.dirname(path.dirname(resolvedPath));
+      if (!await Directory(path.join(bundleDir, 'lib')).exists()) {
+        // liteagent_server 已移除 llamadart，dart build cli 不再产出 lib 目录，
+        // 缺少 lib 属于正常 bundle，不能据此拒绝启动 agent_server。
+        _logger.fine(
+          'agent_server bundle 不含 lib 目录（无需 native library）: $bundleDir',
+        );
       }
     }
 
+    _libraryPath = path.dirname(resolvedPath);
+    return resolvedPath;
+  }
+
+  /// 按优先级从候选路径中选出第一个存在的 agent_server 可执行文件
+  ///
+  /// `bundle/bin/server(.exe)` 布局不再要求同级存在 `bundle/lib`：
+  /// 当前 liteagent_server 只依赖 sqlite3（Windows 回落到 winsqlite3.dll），
+  /// `dart build cli` 产出的 bundle 没有 lib 目录，构建脚本也将其视为正常。
+  /// 若在此强制要求 lib，会把新打包的 agent_server 误判为不完整而不启动，
+  /// 导致 9527 无监听、AgentKit initSession 返回 502（连接被拒绝）。
+  static Future<String?> resolveBinaryFromCandidates(
+    Iterable<String> candidates,
+  ) async {
+    for (final candidate in candidates) {
+      final normalizedPath = path.normalize(candidate);
+      if (await File(normalizedPath).exists()) {
+        return normalizedPath;
+      }
+    }
     return null;
   }
 
