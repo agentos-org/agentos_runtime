@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 import '../logging/app_logger.dart';
@@ -73,6 +74,25 @@ class PreMigrationCheckResult {
   PreMigrationCheckResult.fail(this.errorKey, [this.errorParams = const {}]) : success = false;
 }
 
+/// 迁移失败原因（供 UI 展示具体原因，原始错误仅用于日志排查）
+class MigrationFailure {
+  /// i18n key，调用方用 [errorParams] 做占位符替换
+  final String errorKey;
+  final Map<String, String> errorParams;
+
+  /// 原始错误信息（不直接展示给用户）
+  final String? detail;
+
+  const MigrationFailure(
+    this.errorKey, {
+    this.errorParams = const {},
+    this.detail,
+  });
+
+  @override
+  String toString() => 'MigrationFailure($errorKey, $errorParams, $detail)';
+}
+
 /// 迁移进度回调数据
 class MigrationProgress {
   final MigrationPhase phase;
@@ -109,12 +129,32 @@ class MigrationService {
 
   bool _cancelRequested = false;
 
+  /// 最近一次 [migrate] 失败的原因（成功、取消或尚未迁移时为 null）
+  MigrationFailure? _lastFailure;
+  MigrationFailure? get lastFailure => _lastFailure;
+
+  /// 目标磁盘需要预留的余量，避免把磁盘刚好写满
+  static const int _spaceReserveBytes = 256 * 1024 * 1024;
+
+  /// 复制时每次读写的块大小（内存占用上限，同时也是进度回调的粒度）
+  static const int _copyChunkBytes = 4 * 1024 * 1024;
+
+  /// 查询目录所在磁盘的剩余空间（字节），返回 null 表示无法获取。
+  ///
+  /// 仅供测试替换，生产环境使用 [queryAvailableDiskSpace]。
+  Future<int?> Function(String dirPath) diskSpaceProvider = queryAvailableDiskSpace;
+
+  /// 迁移状态文件路径覆盖，仅供测试使用，避免污染真实的 ~/.agentos。
+  String? statePathOverride;
+
   final StreamController<MigrationProgress> _progressController =
       StreamController<MigrationProgress>.broadcast();
   Stream<MigrationProgress> get progressStream => _progressController.stream;
 
   /// 获取迁移状态文件路径（存储在 ~/.agentos/ 下，不随模型目录变化）
-  static Future<String> _getMigrationStatePath() async {
+  Future<String> _getMigrationStatePath() async {
+    final override = statePathOverride;
+    if (override != null) return override;
     final homeDir = Platform.environment['HOME'] ??
         Platform.environment['USERPROFILE'] ??
         '';
@@ -169,17 +209,106 @@ class MigrationService {
     }
 
     // 7. 磁盘空间检查
-    final sourceSize = await _calculateDirectorySize(sourceDir);
-    if (sourceSize > 0) {
-      try {
-        final stat = await FileStat.stat(targetDir);
-        // dart:io 不直接暴露磁盘可用空间，但我们可以在复制时逐步检测
-        // 这里只做基本检查：目标目录是否可写
-        _logger.fine('源目录大小: ${_formatBytes(sourceSize)}, 目标目录状态: ${stat.type}');
-      } catch (_) {}
+    //
+    // 大模型迁移要复制几十 GB，若目标磁盘空间不足，不提前拦截的话会白白复制很久
+    // 才在中途 ENOSPC 失败并整体回滚。这里按「源文件总大小 - 目标目录中将被覆盖的
+    // 同名文件大小 + 余量」与目标磁盘剩余空间比较；查询不到剩余空间时跳过，
+    // 退化为复制过程中对 ENOSPC 的捕获。
+    final files = await _listModelFiles(sourceDir);
+    final totalBytes = await _calculateTotalSize(files);
+    if (totalBytes > 0) {
+      final overwritten = await _sizeOfExistingTargetFiles(files, targetDir);
+      final needed = totalBytes - overwritten + _spaceReserveBytes;
+      final available = await diskSpaceProvider(targetDir);
+      _logger.info(
+        '迁移空间检查: 源目录 ${_formatBytes(totalBytes)}（${files.length} 个文件）, '
+        '目标已有同名文件 ${_formatBytes(overwritten)}, '
+        '需要 ${_formatBytes(needed)}, '
+        '目标磁盘剩余 ${available == null ? '未知' : _formatBytes(available)}, '
+        '目标: $targetDir',
+      );
+      if (available != null && available < needed) {
+        return PreMigrationCheckResult.fail('migrationInsufficientSpace', {
+          'needed': _formatBytes(needed),
+          'available': _formatBytes(available),
+        });
+      }
     }
 
     return PreMigrationCheckResult.ok();
+  }
+
+  /// 查询目录所在磁盘的剩余空间（字节），无法获取时返回 null。
+  ///
+  /// dart:io 没有直接的 API：macOS / Linux 解析 `df -Pk`，Windows 通过 PowerShell
+  /// 读取盘符剩余空间（UNC 等无盘符路径暂不支持，返回 null）。
+  static Future<int?> queryAvailableDiskSpace(String dirPath) async {
+    try {
+      if (Platform.isWindows) {
+        final match = RegExp(r'^([A-Za-z]):').firstMatch(path.absolute(dirPath));
+        if (match == null) return null;
+        final result = await Process.run('powershell', [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "(Get-PSDrive -Name '${match.group(1)}').Free",
+        ]).timeout(const Duration(seconds: 10));
+        if (result.exitCode != 0) return null;
+        return int.tryParse(result.stdout.toString().trim());
+      }
+
+      final df = File('/bin/df').existsSync() ? '/bin/df' : 'df';
+      final result = await Process.run(df, ['-Pk', dirPath])
+          .timeout(const Duration(seconds: 10));
+      if (result.exitCode != 0) return null;
+      return parseDfAvailableBytes(result.stdout.toString());
+    } catch (e) {
+      _logger.fine('查询磁盘剩余空间失败: $dirPath ($e)');
+      return null;
+    }
+  }
+
+  /// 解析 `df -Pk` / `df -k` 输出中的 Available 列（返回字节数）。
+  ///
+  /// 文件系统名与挂载点都可能含空格（如 `/Volumes/My Disk`），所以不能按空格切分，
+  /// 而是匹配「三个数字 + 百分比」这段固定结构。
+  static int? parseDfAvailableBytes(String stdout) {
+    final row = RegExp(r'^(.+?)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%\s+(.+)$');
+    for (final line in stdout.split('\n')) {
+      final match = row.firstMatch(line.trimRight());
+      if (match == null) continue;
+      final availableKb = int.tryParse(match.group(4)!);
+      if (availableKb == null) continue;
+      return availableKb * 1024;
+    }
+    return null;
+  }
+
+  /// 判断是否为「磁盘空间已满」类错误（macOS/Linux 的 ENOSPC=28，
+  /// Windows 的 ERROR_HANDLE_DISK_FULL=39 / ERROR_DISK_FULL=112）。
+  static bool isNoSpaceError(Object error) {
+    if (error is! FileSystemException) return false;
+    final osError = error.osError;
+    if (osError == null) return false;
+    final code = osError.errorCode;
+    if (Platform.isWindows ? (code == 39 || code == 112) : code == 28) {
+      return true;
+    }
+    final message = osError.message.toLowerCase();
+    return message.contains('no space left on device') ||
+        message.contains('not enough space on the disk');
+  }
+
+  /// 目标目录中与待迁移文件同名的已有文件总大小（这些文件会被覆盖，空间可复用）
+  Future<int> _sizeOfExistingTargetFiles(List<File> files, String targetDir) async {
+    int total = 0;
+    for (final file in files) {
+      try {
+        final existing = File(path.join(targetDir, path.basename(file.path)));
+        if (await existing.exists()) total += await existing.length();
+      } catch (_) {}
+    }
+    return total;
   }
 
   /// 执行迁移
@@ -190,6 +319,7 @@ class MigrationService {
     if (_isMigrating) return false;
     _isMigrating = true;
     _cancelRequested = false;
+    _lastFailure = null;
 
     try {
       // Phase 1: 准备
@@ -203,6 +333,9 @@ class MigrationService {
 
       final totalBytes = await _calculateTotalSize(files);
       final fileNames = files.map((f) => path.basename(f.path)).toList();
+      _logger.info(
+        '开始迁移: $sourceDir -> $targetDir, ${files.length} 个文件, ${_formatBytes(totalBytes)}',
+      );
 
       await _saveMigrationState(MigrationState(
         sourceDir: sourceDir,
@@ -274,6 +407,26 @@ class MigrationService {
           // _copyFileWithProgress 已负责删除当前不完整文件
           // 回滚此前已完整复制到目标的文件
           await _rollback(targetDir, completedFiles);
+          if (isNoSpaceError(e)) {
+            // 回滚后再查一次剩余空间写进日志，便于排查「预检通过却写满」的情况
+            final available = await diskSpaceProvider(targetDir);
+            _logger.severe(
+              '目标磁盘空间已满，迁移已回滚: 已完整复制 ${completedFiles.length}/${files.length} 个文件, '
+              '共需 ${_formatBytes(totalBytes)}, '
+              '回滚后目标磁盘剩余 ${available == null ? '未知' : _formatBytes(available)}, '
+              '目标: $targetDir',
+            );
+            _lastFailure = MigrationFailure(
+              'migrationDiskFull',
+              errorParams: {'needed': _formatBytes(totalBytes + _spaceReserveBytes)},
+              detail: '$fileName: $e',
+            );
+          } else {
+            _lastFailure = MigrationFailure(
+              'migrationFailedDesc',
+              detail: '$fileName: $e',
+            );
+          }
           await _saveMigrationState(MigrationState(
             sourceDir: sourceDir,
             targetDir: targetDir,
@@ -302,6 +455,10 @@ class MigrationService {
         if (!await dstFile.exists()) {
           _logger.severe('验证失败: 目标文件不存在 $fileName');
           await _rollback(targetDir, completedFiles);
+          _lastFailure = MigrationFailure(
+            'migrationFailedDesc',
+            detail: '验证失败: 目标文件不存在 $fileName',
+          );
           return false;
         }
         final srcSize = await srcFile.length();
@@ -309,6 +466,10 @@ class MigrationService {
         if (srcSize != dstSize) {
           _logger.severe('验证失败: 文件大小不一致 $fileName (源: $srcSize, 目标: $dstSize)');
           await _rollback(targetDir, completedFiles);
+          _lastFailure = MigrationFailure(
+            'migrationFailedDesc',
+            detail: '验证失败: 文件大小不一致 $fileName (源: $srcSize, 目标: $dstSize)',
+          );
           return false;
         }
       }
@@ -347,9 +508,11 @@ class MigrationService {
       // 完成
       _emitProgress(MigrationPhase.completed, progress: 1.0);
       await _removeMigrationState();
+      _logger.info('迁移完成: ${completedFiles.length} 个文件, ${_formatBytes(totalBytes)}');
       return true;
     } catch (e) {
       _logger.severe('迁移过程异常', e);
+      _lastFailure = MigrationFailure('migrationFailedDesc', detail: e.toString());
       return false;
     } finally {
       _isMigrating = false;
@@ -493,36 +656,54 @@ class MigrationService {
     return files;
   }
 
-  /// 流式复制文件（支持大文件、进度回调）
+  /// 分块复制文件（支持大文件、进度回调）
   ///
-  /// 写入异常或取消时自动删除不完整的目标文件。
+  /// 使用 [RandomAccessFile] 逐块「读 → 等待写完」，而不是 `openWrite()` 的 IOSink：
+  /// - IOSink.add 不会等待写入完成，源盘（内置 SSD）读得比目标盘（外置盘）写得快时，
+  ///   数据会无界堆积在内存里（模型文件动辄 20GB+），进度也只是「已读取」而非「已写入」；
+  /// - IOSink 的写入错误（磁盘写满、外置盘被拔出等）在没有 pending 的 flush/close 时会变成
+  ///   未捕获的 zone 错误，之后的 flush() 可能永远不返回，迁移会卡死而不是报错。
+  ///
+  /// 写入异常或取消时自动删除不完整的目标文件；写入错误会直接从这里抛出。
   Future<void> _copyFileWithProgress(
     File source,
     File target, {
     void Function(int bytesCopied)? onProgress,
   }) async {
-    final input = source.openRead();
-    final output = target.openWrite();
-    int copied = 0;
+    RandomAccessFile? input;
+    RandomAccessFile? output;
+    var completed = false;
 
     try {
-      await for (final chunk in input) {
-        if (_cancelRequested) {
-          await output.close();
-          await _deleteIfExists(target);
-          return;
-        }
-        output.add(chunk);
-        copied += chunk.length;
+      input = await source.open();
+      output = await target.open(mode: FileMode.write);
+
+      final buffer = Uint8List(_copyChunkBytes);
+      int copied = 0;
+      while (true) {
+        if (_cancelRequested) return;
+        final read = await input.readInto(buffer);
+        if (read == 0) break;
+        await output.writeFrom(buffer, 0, read);
+        copied += read;
         onProgress?.call(copied);
       }
+      // 落盘：延迟分配的文件系统可能到这一步才报告磁盘写满
       await output.flush();
-      await output.close();
-    } catch (e) {
-      try { await output.close(); } catch (_) {}
-      await _deleteIfExists(target);
-      rethrow;
+      completed = true;
+    } finally {
+      await _closeQuietly(input);
+      await _closeQuietly(output);
+      // 取消或失败：不留下不完整的目标文件
+      if (!completed) await _deleteIfExists(target);
     }
+  }
+
+  Future<void> _closeQuietly(RandomAccessFile? file) async {
+    if (file == null) return;
+    try {
+      await file.close();
+    } catch (_) {}
   }
 
   Future<void> _deleteIfExists(File file) async {
@@ -590,18 +771,6 @@ class MigrationService {
     } catch (e) {
       _logger.warning('删除迁移状态文件失败', e);
     }
-  }
-
-  Future<int> _calculateDirectorySize(String dirPath) async {
-    final dir = Directory(dirPath);
-    if (!await dir.exists()) return 0;
-    int total = 0;
-    await for (final entity in dir.list()) {
-      if (entity is File) {
-        total += await entity.length();
-      }
-    }
-    return total;
   }
 
   Future<int> _calculateTotalSize(List<File> files) async {
