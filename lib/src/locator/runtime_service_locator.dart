@@ -10,6 +10,7 @@ import 'package:agentos_api/agentos_api.dart' hide ModelTask;
 
 import '../apps/app_catalog_provider.dart';
 import '../logging/app_logger.dart';
+import '../model/local_max_output_tokens.dart';
 import '../model/model_provider.dart';
 import '../model/model_repository.dart'
     show ModelTask, Modality, ModelCapabilities, ModelRepository;
@@ -974,6 +975,12 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
           repoId: builtinModel.repoId ?? '',
           type: _legacyTypeFor(task, vision),
           contextWindowSize: ctxSize,
+          maxOutputTokens: localMaxOutputTokens(
+            task: task,
+            configured: builtinModel.maxOutputTokens,
+            contextSize: ctxSize,
+            reasoning: builtinModel.capabilities.reasoning,
+          ),
           task: task.name,
           inputModalities: _modalityValues(builtinModel.inputModalities),
           outputModalities: _modalityValues(builtinModel.outputModalities),
@@ -1004,6 +1011,11 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
           repoId: '',
           type: legacyType,
           contextWindowSize: ctxSize,
+          maxOutputTokens: localMaxOutputTokens(
+            task: task,
+            contextSize: ctxSize,
+            reasoning: importedMeta.capabilities.reasoning,
+          ),
           task: task.name,
           inputModalities: importedMeta.inputModalities.isNotEmpty
               ? _modalityValues(importedMeta.inputModalities)
@@ -1035,6 +1047,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
           repoId: '',
           type: legacyType,
           contextWindowSize: ctxSize,
+          // 未知模型没有能力信息，按普通（非推理）模型推算。
+          maxOutputTokens: localMaxOutputTokens(task: task, contextSize: ctxSize),
           task: task.name,
           inputModalities: _defaultInputs(task),
           outputModalities: _defaultOutputs(task),
@@ -1296,6 +1310,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       repoId: '',
       type: legacyType,
       contextWindowSize: remote.contextSize,
+      maxOutputTokens: remote.maxOutputTokens,
       baseUrl: remote.baseUrl,
       apiKey: remote.apiKey,
       isCustom: isCustom,
@@ -1330,6 +1345,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       repoId: '',
       type: legacyType,
       contextWindowSize: app.contextSize,
+      maxOutputTokens: app.maxOutputTokens,
       baseUrl: app.baseUrl,
       apiKey: app.apiKey,
       isCustom: false,
@@ -1369,6 +1385,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       baseUrl: m.baseUrl,
       apiKey: m.apiKey,
       contextSize: m.contextSize,
+      maxOutputTokens: m.maxOutputTokens,
       isDisabled: m.isDisabled,
       appBundleId: m.appBundleId,
       appName: m.appName,
@@ -1444,6 +1461,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       baseUrl: data.baseUrl,
       apiKey: data.apiKey,
       contextSize: data.contextSize,
+      maxOutputTokens: data.maxOutputTokens,
       isDisabled: data.isDisabled,
       appBundleId: data.appBundleId,
       appName: data.appName,

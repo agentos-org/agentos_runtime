@@ -2182,6 +2182,14 @@ class ModelSource {
   /// 上下文长度（来自 JSON `context_size`），默认 4096
   final int contextSize;
 
+  /// 单次最大输出 token 数的上限（来自 JSON `max_output_tokens`），暂不支持用户修改。
+  ///
+  /// 只有 chat 模型才会配置：可手工改成模型官方的最大生成长度，对外值是它与
+  /// 按当前上下文推算的默认值的较小者（见 `localMaxOutputTokens`）。
+  /// embedding / asr / tts / decision 不生成文本，不配置、不对外返回；
+  /// 未配置为 null，不再默认等于 [contextSize]。
+  final int? maxOutputTokens;
+
   // VLM 模型的多模态投影器（mmproj）
   final String? mmprojUrl;
   final double? mmprojSizeGB;
@@ -2208,6 +2216,7 @@ class ModelSource {
     this.outputModalities = const [Modality.text],
     this.capabilities = const ModelCapabilities(),
     this.contextSize = 4096,
+    this.maxOutputTokens,
     this.mmprojUrl,
     this.mmprojSizeGB,
     this.vocoderUrl,
@@ -2250,6 +2259,8 @@ class ModelSource {
         ? [...inputs, Modality.image]
         : inputs;
 
+    final contextSize = (json['context_size'] as num?)?.toInt() ?? 4096;
+
     return ModelSource(
       id: json['id'] as String,
       name: json['name'] as String,
@@ -2267,7 +2278,8 @@ class ModelSource {
       inputModalities: mergedInputs,
       outputModalities: _parseModalities(json['output'] as List<dynamic>?),
       capabilities: ModelCapabilities.fromJson(capabilitiesJson),
-      contextSize: (json['context_size'] as num?)?.toInt() ?? 4096,
+      contextSize: contextSize,
+      maxOutputTokens: (json['max_output_tokens'] as num?)?.toInt(),
       mmprojUrl: mmprojUrl,
       mmprojSizeGB: (json['mmprojSizeGB'] as num?)?.toDouble(),
       vocoderUrl: vocoderUrl,

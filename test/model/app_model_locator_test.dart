@@ -5,6 +5,7 @@ import 'package:agentos_runtime/src/locator/runtime_service_locator.dart';
 import 'package:agentos_runtime/src/model/model_store.dart';
 import 'package:agentos_runtime/src/storage/hive_storage.dart';
 import 'package:agentos_runtime/src/storage/model_records.dart';
+import 'package:hive/hive.dart';
 import 'package:test/test.dart';
 
 AppModelData _model({
@@ -207,6 +208,177 @@ void main() {
 
       final models = await locator.getLlmModelList();
       expect(models.where((m) => m.id == 'app-off'), isEmpty);
+    });
+
+    test('平台 / 自定义 / 应用模型对外携带 maxOutputTokens，未设置时不输出', () async {
+      await ModelStore.instance.setPlatformRemoteModels(const [
+        RemoteModelRecord(
+          id: 'platform-max',
+          name: 'platform-max-model',
+          baseUrl: 'http://127.0.0.1:2',
+          contextSize: 128000,
+          maxOutputTokens: 8192,
+        ),
+      ], persist: false);
+      await ModelStore.instance.setCustomRemoteModels(const [
+        RemoteModelRecord(
+          id: 'custom-max',
+          name: 'custom-max-model',
+          baseUrl: 'http://127.0.0.1:3',
+          contextSize: 32768,
+          maxOutputTokens: 4096,
+        ),
+        RemoteModelRecord(
+          id: 'custom-no-max',
+          name: 'custom-no-max-model',
+          baseUrl: 'http://127.0.0.1:3',
+        ),
+      ]);
+      await locator.addAppModel(
+        AppModelData(
+          id: 'app-max',
+          name: 'app-max-name',
+          task: 'chat',
+          baseUrl: 'http://127.0.0.1:1',
+          contextSize: 65536,
+          maxOutputTokens: 16384,
+          appBundleId: 'com.example.app',
+          appName: 'Example',
+        ),
+      );
+
+      final models = await locator.getLlmModelList();
+
+      final platform = models.singleWhere((m) => m.name == 'platform-max-model');
+      expect(platform.contextWindowSize, 128000);
+      expect(platform.maxOutputTokens, 8192);
+      expect(platform.toJson()['maxOutputTokens'], 8192);
+
+      final custom = byId(models, 'custom-max');
+      expect(custom.maxOutputTokens, 4096);
+
+      final app = byId(models, 'app-max');
+      expect(app.contextWindowSize, 65536);
+      expect(app.maxOutputTokens, 16384);
+      expect(app.toJson()['maxOutputTokens'], 16384);
+
+      final unset = byId(models, 'custom-no-max');
+      expect(unset.maxOutputTokens, isNull);
+      expect(unset.toJson().containsKey('maxOutputTokens'), isFalse);
+    });
+
+    test('应用模型的 maxOutputTokens 在 update / toggle 后保持', () async {
+      await locator.addAppModel(
+        AppModelData(
+          id: 'app-keep',
+          name: 'app-keep-name',
+          task: 'chat',
+          baseUrl: 'http://127.0.0.1:1',
+          maxOutputTokens: 2048,
+          appBundleId: 'com.example.app',
+          appName: 'Example',
+        ),
+      );
+      expect(
+        locator.appModels.singleWhere((m) => m.id == 'app-keep').maxOutputTokens,
+        2048,
+      );
+
+      expect(await locator.toggleAppModelDisabled('app-keep'), isTrue);
+      expect(await locator.toggleAppModelDisabled('app-keep'), isTrue);
+      expect(
+        locator.appModels.singleWhere((m) => m.id == 'app-keep').maxOutputTokens,
+        2048,
+      );
+
+      final replaced = await locator.updateAppModel(
+        'app-keep',
+        AppModelData(
+          id: 'app-keep',
+          name: 'app-keep-name',
+          task: 'chat',
+          baseUrl: 'http://127.0.0.1:1',
+          maxOutputTokens: 4096,
+          appBundleId: 'com.example.app',
+          appName: 'Example',
+        ),
+      );
+      expect(replaced, isTrue);
+      expect(
+        locator.appModels.singleWhere((m) => m.id == 'app-keep').maxOutputTokens,
+        4096,
+      );
+    });
+
+    test('自定义模型切换禁用状态后保留 maxOutputTokens', () async {
+      await ModelStore.instance.setCustomRemoteModels(const [
+        RemoteModelRecord(
+          id: 'custom-toggle',
+          name: 'custom-toggle-model',
+          baseUrl: 'http://127.0.0.1:3',
+          contextSize: 8192,
+          maxOutputTokens: 1024,
+        ),
+      ]);
+
+      expect(
+        await ModelStore.instance.toggleCustomRemoteModelDisabled(
+          'custom-toggle',
+        ),
+        isTrue,
+      );
+      final toggled = ModelStore.instance.customRemoteModels.single;
+      expect(toggled.isDisabled, isTrue);
+      expect(toggled.contextSize, 8192);
+      expect(toggled.maxOutputTokens, 1024);
+    });
+
+    test('Hive 持久化后重新打开仍能读回 maxOutputTokens', () async {
+      final customBox = HiveStorage.customRemoteModelsBox;
+      final appBox = HiveStorage.appModelsBox;
+      final customName = customBox.name;
+      final appName = appBox.name;
+
+      await customBox.put(
+        'persist-custom',
+        const RemoteModelRecord(
+          id: 'persist-custom',
+          name: 'persist-custom-model',
+          contextSize: 8192,
+          maxOutputTokens: 2048,
+        ),
+      );
+      await appBox.put(
+        'persist-app',
+        const AppModelRecord(
+          id: 'persist-app',
+          name: 'persist-app-model',
+          contextSize: 16384,
+          maxOutputTokens: 4096,
+          appBundleId: 'com.example.app',
+          appName: 'Example',
+        ),
+      );
+      await customBox.close();
+      await appBox.close();
+
+      final reopenedCustom = await Hive.openBox<RemoteModelRecord>(customName);
+      final reopenedApp = await Hive.openBox<AppModelRecord>(appName);
+      try {
+        final custom = reopenedCustom.get('persist-custom')!;
+        expect(custom.contextSize, 8192);
+        expect(custom.maxOutputTokens, 2048);
+        expect(custom.isDisabled, isFalse);
+
+        final app = reopenedApp.get('persist-app')!;
+        expect(app.contextSize, 16384);
+        expect(app.maxOutputTokens, 4096);
+        expect(app.appBundleId, 'com.example.app');
+        expect(app.appName, 'Example');
+      } finally {
+        await reopenedCustom.delete('persist-custom');
+        await reopenedApp.delete('persist-app');
+      }
     });
   });
 

@@ -278,6 +278,7 @@ class ModelStore {
       apiKey: m.apiKey,
       temperature: m.temperature,
       contextSize: m.contextSize,
+      maxOutputTokens: m.maxOutputTokens,
       isDisabled: !m.isDisabled,
     );
     _customRemoteModels = list;
@@ -456,6 +457,7 @@ class ModelStore {
       baseUrl: m.baseUrl,
       apiKey: m.apiKey,
       contextSize: m.contextSize,
+      maxOutputTokens: m.maxOutputTokens,
       isDisabled: !m.isDisabled,
       appBundleId: m.appBundleId,
       appName: m.appName,

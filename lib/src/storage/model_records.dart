@@ -150,6 +150,10 @@ class RemoteModelRecord {
   final String? apiKey;
   final double? temperature;
   final int? contextSize;
+
+  /// 单次最大输出 token 数（对应平台的 maxTokens，对外字段名 maxOutputTokens）；
+  /// 未知时为 null。
+  final int? maxOutputTokens;
   final bool isDisabled;
 
   const RemoteModelRecord({
@@ -166,6 +170,7 @@ class RemoteModelRecord {
     this.apiKey,
     this.temperature,
     this.contextSize,
+    this.maxOutputTokens,
     this.isDisabled = false,
   });
 }
@@ -192,6 +197,9 @@ class AppModelRecord {
   final String? baseUrl;
   final String? apiKey;
   final int? contextSize;
+
+  /// 单次最大输出 token 数（对外字段名 maxOutputTokens）；未知时为 null。
+  final int? maxOutputTokens;
   final bool isDisabled;
 
   /// 注册此模型的第三方应用 Bundle ID
@@ -213,6 +221,7 @@ class AppModelRecord {
     this.baseUrl,
     this.apiKey,
     this.contextSize,
+    this.maxOutputTokens,
     this.isDisabled = false,
     required this.appBundleId,
     this.appName = '',
@@ -451,6 +460,7 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     String? apiKey;
     double? temperature;
     int? contextSize;
+    int? maxOutputTokens;
     bool isDisabled = false;
 
     for (var i = 0; i < fieldCount; i++) {
@@ -498,6 +508,9 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
         case 13:
           isDisabled = reader.readBool();
           break;
+        case 14:
+          maxOutputTokens = reader.read() as int?;
+          break;
         default:
           reader.read();
       }
@@ -517,13 +530,14 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
       apiKey: apiKey,
       temperature: temperature,
       contextSize: contextSize,
+      maxOutputTokens: maxOutputTokens,
       isDisabled: isDisabled,
     );
   }
 
   @override
   void write(BinaryWriter writer, RemoteModelRecord obj) {
-    writer.writeByte(14);
+    writer.writeByte(15);
     writer.writeByte(0);
     writer.writeString(obj.id);
     writer.writeByte(1);
@@ -552,6 +566,8 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     writer.write(obj.contextSize);
     writer.writeByte(13);
     writer.writeBool(obj.isDisabled);
+    writer.writeByte(14);
+    writer.write(obj.maxOutputTokens);
   }
 }
 
@@ -574,6 +590,7 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
     String? baseUrl;
     String? apiKey;
     int? contextSize;
+    int? maxOutputTokens;
     bool isDisabled = false;
     String appBundleId = '';
     String appName = '';
@@ -626,6 +643,9 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
         case 14:
           appName = reader.readString();
           break;
+        case 15:
+          maxOutputTokens = reader.read() as int?;
+          break;
         default:
           reader.read();
       }
@@ -644,6 +664,7 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
       baseUrl: baseUrl,
       apiKey: apiKey,
       contextSize: contextSize,
+      maxOutputTokens: maxOutputTokens,
       isDisabled: isDisabled,
       appBundleId: appBundleId,
       appName: appName,
@@ -652,7 +673,7 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
 
   @override
   void write(BinaryWriter writer, AppModelRecord obj) {
-    writer.writeByte(15);
+    writer.writeByte(16);
     writer.writeByte(0);
     writer.writeString(obj.id);
     writer.writeByte(1);
@@ -683,5 +704,7 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
     writer.writeString(obj.appBundleId);
     writer.writeByte(14);
     writer.writeString(obj.appName);
+    writer.writeByte(15);
+    writer.write(obj.maxOutputTokens);
   }
 }
