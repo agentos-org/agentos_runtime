@@ -14,8 +14,8 @@ import '../../system/system_info_service.dart';
 import '../process_registry.dart';
 import 'server_failure_extractor.dart';
 
-/// Whisper 服务实例
-/// 管理 whisper.cpp server 进程，用于语音识别 (ASR)
+/// Whisper service instance
+/// Manages the whisper.cpp server process, used for speech recognition (ASR)
 class WhisperServiceInstance {
   static final Logger _logger = AppLogger.whisperService;
   
@@ -28,28 +28,28 @@ class WhisperServiceInstance {
   String? _libraryPath;
   final List<String> _recentStderr = [];
 
-  /// 服务状态流
+  /// Service status stream
   Stream<WhisperServerStatus> get statusStream => _statusController.stream;
 
-  /// 当前是否运行中
+  /// Whether it is currently running
   bool get isRunning => _isRunning;
 
-  /// 当前端口
+  /// Current port
   int get currentPort => _currentPort;
 
-  /// 当前模型路径
+  /// Current model path
   String? get currentModelPath => _currentModelPath;
   
-  /// 当前模型 ID
+  /// Current model ID
   String? get currentModelId => _currentModelId;
 
-  /// 当前子进程 PID（未运行时为 null），供监控/资源采样使用
+  /// PID of the current child process (null when not running), used for monitoring/resource sampling
   int? get pid => _serverProcess?.pid;
 
-  /// API 基础地址
+  /// API base address
   String get apiBaseUrl => 'http://127.0.0.1:$_currentPort';
 
-  /// 启动服务
+  /// Start the service
   Future<WhisperStartResult> startServer({
     required String modelPath,
     required String modelId,
@@ -57,12 +57,12 @@ class WhisperServiceInstance {
     int? port,
     int threads = 0,
   }) async {
-    // 如果已在运行，先停止
+    // If it is already running, stop it first
     if (_isRunning) {
       await stopServer();
     }
 
-    // 检查模型文件是否存在
+    // Check whether the model file exists
     final modelFile = File(modelPath);
     if (!await modelFile.exists()) {
       return WhisperStartResult(
@@ -71,10 +71,10 @@ class WhisperServiceInstance {
       );
     }
 
-    // 获取系统信息
+    // Get the system information
     final systemInfo = await SystemInfoService.instance.getSystemInfo();
 
-    // 确定二进制路径
+    // Determine the binary path
     final binaryPath = binPath ?? await _findBinaryPath(systemInfo);
     if (binaryPath == null) {
       return WhisperStartResult(
@@ -83,7 +83,7 @@ class WhisperServiceInstance {
       );
     }
 
-    // 检查二进制是否存在
+    // Check whether the binary exists
     final binaryFile = File(binaryPath);
     if (!await binaryFile.exists()) {
       return WhisperStartResult(
@@ -105,10 +105,10 @@ class WhisperServiceInstance {
       _currentPort = availablePort;
     }
 
-    // 确定线程数
+    // Determine the thread count
     final numThreads = threads > 0 ? threads : (systemInfo.cpuCores ~/ 2).clamp(1, 8);
 
-    // 检查内置 ffmpeg 是否存在
+    // Check whether the built-in ffmpeg exists
     final ffmpegName = Platform.isWindows ? 'ffmpeg.exe' : 'ffmpeg';
     final ffmpegPath = _libraryPath != null 
         ? path.join(_libraryPath!, ffmpegName) 
@@ -122,15 +122,15 @@ class WhisperServiceInstance {
       );
     }
 
-    // 构建启动参数
+    // Build the start arguments
     final args = [
       '--model', modelPath,
       '--port', _currentPort.toString(),
       '--host', '127.0.0.1',
       '--threads', numThreads.toString(),
-      // 使用 OpenAI 兼容的 API 路径
+      // Use the OpenAI-compatible API path
       '--inference-path', '/v1/audio/transcriptions',
-      // 启用 ffmpeg 转换以支持更多音频格式
+      // Enable ffmpeg conversion to support more audio formats
       '--convert',
     ];
 
@@ -140,7 +140,7 @@ class WhisperServiceInstance {
     ));
 
     try {
-      // 验证执行权限（Unix 系统）
+      // Verify execute permission (Unix systems)
       if (!Platform.isWindows) {
         for (final bin in [binaryPath, ffmpegPath!]) {
           final stat = FileStat.statSync(bin);
@@ -149,7 +149,7 @@ class WhisperServiceInstance {
           }
         }
         
-        // macOS: 移除隔离属性（quarantine + provenance），避免 Gatekeeper 阻止运行
+        // macOS: remove the quarantine attributes (quarantine + provenance) to prevent Gatekeeper from blocking the run
         if (Platform.isMacOS) {
           await Process.run('xattr', ['-cr', binaryPath]);
           if (_libraryPath != null) {
@@ -158,7 +158,7 @@ class WhisperServiceInstance {
         }
       }
 
-      // 构建完全隔离的环境变量，不继承父进程环境，避免使用宿主机的 ffmpeg
+      // Build a fully isolated set of environment variables that does not inherit the parent process environment, to avoid using the host machine's ffmpeg
       final environment = <String, String>{};
       if (Platform.isWindows) {
         final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
@@ -193,7 +193,7 @@ class WhisperServiceInstance {
       _currentModelPath = modelPath;
       _currentModelId = modelId;
 
-      // 监听进程输出
+      // Listen to the process output
       _serverProcess!.stdout.transform(utf8.decoder).listen((data) {
         _logger.fine(data);
       });
@@ -203,7 +203,7 @@ class WhisperServiceInstance {
         _logger.warning(data);
       });
 
-      // 监听进程退出
+      // Listen for the process exit
       _serverProcess!.exitCode.then((code) {
         final exitedModelId = _currentModelId;
         _isRunning = false;
@@ -215,7 +215,7 @@ class WhisperServiceInstance {
         ));
       });
 
-      // 等待服务就绪或进程提前退出
+      // Wait for the service to be ready or the process to exit early
       final outcome = await _waitForServerReadyOrExit(
         timeout: const Duration(seconds: 60),
       );
@@ -224,7 +224,7 @@ class WhisperServiceInstance {
         _isRunning = true;
         _recentStderr.clear();
         
-        // 注册进程到 ProcessRegistry
+        // Register the process in the ProcessRegistry
         await ProcessRegistry.instance.registerProcess(
           pid: _serverProcess!.pid,
           port: _currentPort,
@@ -299,7 +299,7 @@ class WhisperServiceInstance {
     }
   }
 
-  /// 停止服务
+  /// Stop the service
   Future<void> stopServer() async {
     final stoppedModelId = _currentModelId;
     int? pidToUnregister;
@@ -317,7 +317,7 @@ class WhisperServiceInstance {
       _serverProcess = null;
     }
     
-    // 从 ProcessRegistry 注销进程
+    // Unregister the process from the ProcessRegistry
     if (pidToUnregister != null) {
       await ProcessRegistry.instance.unregisterProcess(pidToUnregister);
     }
@@ -333,7 +333,7 @@ class WhisperServiceInstance {
     ));
   }
 
-  /// 健康检查
+  /// Health check
   Future<bool> healthCheck() async {
     if (!_isRunning) return false;
     
@@ -348,11 +348,11 @@ class WhisperServiceInstance {
     }
   }
 
-  /// 语音转文字（从文件）
+  /// Speech to text (from a file)
   /// 
-  /// [audioFilePath] 音频文件路径（支持 wav, mp3, m4a 等格式）
-  /// [language] 语言代码（如 'zh', 'en'，留空自动检测）
-  /// [translate] 是否翻译为英文
+  /// [audioFilePath] audio file path (supports formats such as wav, mp3, m4a)
+  /// [language] language code (such as 'zh', 'en'; leave empty to auto-detect)
+  /// [translate] whether to translate into English
   Future<TranscriptionResult> transcribeFile({
     required String audioFilePath,
     String? language,
@@ -389,12 +389,12 @@ class WhisperServiceInstance {
     }
   }
 
-  /// 语音转文字（从字节数据）
+  /// Speech to text (from byte data)
   /// 
-  /// [audioData] 音频数据
-  /// [fileName] 文件名（用于确定格式）
-  /// [language] 语言代码
-  /// [translate] 是否翻译为英文
+  /// [audioData] audio data
+  /// [fileName] file name (used to determine the format)
+  /// [language] language code
+  /// [translate] whether to translate into English
   Future<TranscriptionResult> transcribeBytes({
     required Uint8List audioData,
     required String fileName,
@@ -409,18 +409,18 @@ class WhisperServiceInstance {
     }
 
     try {
-      // 构建 multipart 请求（使用 OpenAI 兼容的端点）
+      // Build the multipart request (using the OpenAI-compatible endpoint)
       final uri = Uri.parse('$apiBaseUrl/v1/audio/transcriptions');
       final request = http.MultipartRequest('POST', uri);
       
-      // 添加音频文件
+      // Add the audio file
       request.files.add(http.MultipartFile.fromBytes(
         'file',
         audioData,
         filename: fileName,
       ));
       
-      // 添加参数
+      // Add the parameters
       if (language != null && language.isNotEmpty) {
         request.fields['language'] = language;
       }
@@ -456,7 +456,7 @@ class WhisperServiceInstance {
     }
   }
 
-  /// 查找可用端口：优先使用首选端口，被占用时由 OS 随机分配
+  /// Find an available port: use the preferred port first, and let the OS assign one at random when it is occupied
   Future<int?> _findAvailablePort() async {
     final preferred = ModelTask.asr.preferredPort;
     if (await _tryBindPort(preferred)) {
@@ -487,7 +487,7 @@ class WhisperServiceInstance {
     }
   }
 
-  /// 查找 whisper-server 二进制路径
+  /// Find the whisper-server binary path
   Future<String?> _findBinaryPath(SystemInfo systemInfo) async {
     final binDir = SystemInfoService.instance.getWhisperBinaryDirectory(systemInfo);
     final binaryName = SystemInfoService.instance.getWhisperBinaryName(systemInfo);
@@ -495,7 +495,7 @@ class WhisperServiceInstance {
     final possiblePaths = <String>[];
     
     final executableDir = path.dirname(Platform.resolvedExecutable);
-    // 宿主注入的查找根目录（嵌入式部署等，优先级最高）
+    // Lookup root directory injected by the host (embedded deployment, etc.; highest priority)
     if (RuntimeEnv.isBound) {
       for (final root in RuntimeEnv.binSearchPaths) {
         possiblePaths.add(path.join(root, 'bin', binDir, binaryName));
@@ -539,7 +539,7 @@ class WhisperServiceInstance {
         return foundPath;
       }
     } catch (e) {
-      // 忽略
+      // Ignore
     }
     
     return null;
@@ -630,7 +630,7 @@ class WhisperServiceInstance {
           return _WStartupOutcome.ready;
         }
       } catch (e) {
-        // 服务还未就绪
+        // The service is not ready yet
       }
     }
 
@@ -643,48 +643,48 @@ class WhisperServiceInstance {
   }
 }
 
-/// Whisper 服务管理器
-/// 负责启动、停止和管理 whisper.cpp server 进程
+/// Whisper service manager
+/// Responsible for starting, stopping and managing the whisper.cpp server process
 class WhisperService {
   static WhisperService? _instance;
   static WhisperService get instance => _instance ??= WhisperService._();
 
   WhisperService._();
 
-  /// 服务实例
+  /// Service instance
   WhisperServiceInstance? _serviceInstance;
   
-  /// 全局状态流控制器
+  /// Global status stream controller
   final _statusController = StreamController<WhisperServerStatus>.broadcast();
   
-  /// 全局服务状态流
+  /// Global service status stream
   Stream<WhisperServerStatus> get statusStream => _statusController.stream;
 
-  /// 获取服务实例
+  /// Get the service instance
   WhisperServiceInstance? get serviceInstance => _serviceInstance;
   
-  /// 当前是否运行中
+  /// Whether it is currently running
   bool get isRunning => _serviceInstance?.isRunning ?? false;
   
-  /// 当前运行的模型 ID
+  /// Model ID currently running
   String? get runningModelId => _serviceInstance?.currentModelId;
   
-  /// 当前端口
+  /// Current port
   int? get currentPort => _serviceInstance?.currentPort;
 
-  /// 当前子进程 PID（未运行时为 null），供监控/资源采样使用
+  /// PID of the current child process (null when not running), used for monitoring/resource sampling
   int? get pid => _serviceInstance?.pid;
   
-  /// API 基础地址
+  /// API base address
   String? get apiBaseUrl => _serviceInstance?.apiBaseUrl;
 
-  /// 启动 Whisper 服务
+  /// Start the Whisper service
   /// 
-  /// [modelPath] Whisper GGML 模型文件路径
-  /// [modelId] 模型 ID
-  /// [binPath] whisper-server 二进制文件路径（可选，自动检测）
-  /// [port] 服务端口（可选，自动分配）
-  /// [threads] 线程数（0 表示自动）
+  /// [modelPath] path of the Whisper GGML model file
+  /// [modelId] model ID
+  /// [binPath] whisper-server binary file path (optional, detected automatically)
+  /// [port] service port (optional, assigned automatically)
+  /// [threads] number of threads (0 means automatic)
   Future<WhisperStartResult> startServer({
     required String modelPath,
     required String modelId,
@@ -692,15 +692,15 @@ class WhisperService {
     int? port,
     int threads = 0,
   }) async {
-    // 获取或创建服务实例
+    // Get or create the service instance
     _serviceInstance ??= WhisperServiceInstance();
     
-    // 转发实例状态到全局状态流
+    // Forward the instance status to the global status stream
     _serviceInstance!.statusStream.listen((status) {
       _statusController.add(status);
     });
     
-    // 启动服务
+    // Start the service
     return _serviceInstance!.startServer(
       modelPath: modelPath,
       modelId: modelId,
@@ -710,19 +710,19 @@ class WhisperService {
     );
   }
   
-  /// 停止服务
+  /// Stop the service
   Future<void> stopServer() async {
     if (_serviceInstance != null) {
       await _serviceInstance!.stopServer();
     }
   }
   
-  /// 健康检查
+  /// Health check
   Future<bool> healthCheck() async {
     return _serviceInstance?.healthCheck() ?? Future.value(false);
   }
 
-  /// 语音转文字（从文件）
+  /// Speech to text (from a file)
   Future<TranscriptionResult> transcribeFile({
     required String audioFilePath,
     String? language,
@@ -742,7 +742,7 @@ class WhisperService {
     );
   }
 
-  /// 语音转文字（从字节数据）
+  /// Speech to text (from byte data)
   Future<TranscriptionResult> transcribeBytes({
     required Uint8List audioData,
     required String fileName,
@@ -772,7 +772,7 @@ class WhisperService {
   }
 }
 
-/// 服务启动结果
+/// Service start result
 class WhisperStartResult {
   final bool success;
   final String? error;
@@ -787,7 +787,7 @@ class WhisperStartResult {
   });
 }
 
-/// 转录结果
+/// Transcription result
 class TranscriptionResult {
   final bool success;
   final String? error;
@@ -804,7 +804,7 @@ class TranscriptionResult {
   });
 }
 
-/// 服务状态
+/// Service status
 enum WhisperServerState {
   stopped,
   starting,
@@ -812,7 +812,7 @@ enum WhisperServerState {
   error,
 }
 
-/// 服务状态信息
+/// Service status information
 class WhisperServerStatus {
   final WhisperServerState state;
   final String message;

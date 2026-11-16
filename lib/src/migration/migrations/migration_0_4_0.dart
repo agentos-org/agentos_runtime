@@ -11,17 +11,17 @@ import '../../storage/model_records.dart';
 import '../../logging/app_logger.dart';
 import '../migration.dart';
 
-/// 0.4.0：应用持久化数据 JSON → Hive 全面迁移 + ModelTask/ModelCapabilities schema 升级
+/// 0.4.0: full migration of app persistence data from JSON to Hive + ModelTask/ModelCapabilities schema upgrade
 ///
-/// 涉及的旧 JSON 文件：
+/// Legacy JSON files involved:
 ///
-/// 模型相关：
+/// Model related:
 ///   1. `<modelsDir>/.imported_models.json`             → boxImportedModels
 ///   2. `<modelsDir>/.models_context_size.json`         → boxModelContextSizes
 ///   3. `~/.agentos/custom_remote_models.json`          → boxCustomRemoteModels
 ///   4. `~/.agentos/remote_models_cache.json`           → boxRemoteModelsCache
 ///
-/// 应用偏好 / 状态：
+/// App preferences / state:
 ///   5. `~/.agentos/model_manager_settings.json`        → boxModelManagerSettings
 ///   6. `~/.agentos/process_registry.json`              → boxProcessRegistry
 ///   7. `~/.agentos/opentool_builtin_state.json`        → boxOpentoolBuiltinState
@@ -30,13 +30,13 @@ import '../migration.dart';
 ///   10. `<appSupportDir>/system_prefs.json`            → boxSystemPrefs
 ///   11. `<appSupportDir>/update_server_config.json`    → boxUpdateServerConfig
 ///
-/// 迁移过程同时执行 schema 升级：
-///   * 旧字段 `type` → 新字段 `task`（含 imageTextToText / textGeneration / audioTextToText 等映射）
-///   * 旧字段 `capabilities.vision: true` → 新表达：把 [Modality.image] 注入 inputModalities
+/// The migration also performs the schema upgrade:
+///   * legacy field `type` -> new field `task` (including mappings such as imageTextToText / textGeneration / audioTextToText)
+///   * legacy field `capabilities.vision: true` -> new expression: inject [Modality.image] into inputModalities
 ///
-/// 由于自定义模型缓存目录的设置存放在 `~/.agentos/model_manager_settings.json` 中，
-/// 而该设置在 Bootstrap 阶段尚未由 ModelManagerController 加载，迁移会主动读取此
-/// 文件以正确扫描"用户实际使用的 modelsDir"。
+/// Since the custom model cache directory setting is stored in `~/.agentos/model_manager_settings.json`,
+/// and this setting has not been loaded by ModelManagerController during the Bootstrap phase, the migration reads this
+/// file proactively to scan "the modelsDir the user actually uses" correctly.
 class Migration040 extends Migration {
   static final Logger _logger = AppLogger.migration;
 
@@ -52,7 +52,7 @@ class Migration040 extends Migration {
       throw StateError('Migration040: HiveStorage 未初始化');
     }
 
-    // 同时扫描默认目录和（如有配置的）自定义缓存目录
+    // Scan both the default directory and (if configured) the custom cache directory
     final modelsDirs = await _resolveModelsDirs(appSupportPath);
 
     final movedFiles = <File>[];
@@ -91,7 +91,7 @@ class Migration040 extends Migration {
         movedFiles.add(cacheFile);
       }
 
-      // 应用偏好 / 状态类配置（位于 ~/.agentos 下）
+      // App preference / state configuration (under ~/.agentos)
       final mmSettingsFile =
           File(path.join(agentosDir, 'model_manager_settings.json'));
       if (await mmSettingsFile.exists()) {
@@ -121,7 +121,7 @@ class Migration040 extends Migration {
       }
     }
 
-    // 位于 <appSupportDir> 下的配置
+    // Configuration under <appSupportDir>
     final dockConfigFile = File(path.join(appSupportPath, 'dock_config.json'));
     if (await dockConfigFile.exists()) {
       await _migrateDockConfig(dockConfigFile);
@@ -141,7 +141,7 @@ class Migration040 extends Migration {
       movedFiles.add(updateConfigFile);
     }
 
-    // 写入 Hive 全部成功后再删除源文件
+    // Delete the source files only after everything is written to Hive successfully
     for (final file in movedFiles) {
       try {
         await file.delete();
@@ -153,7 +153,7 @@ class Migration040 extends Migration {
   }
 
   // ===========================================================================
-  // 各文件迁移逻辑
+  // Migration logic of each file
   // ===========================================================================
 
   Future<void> _migrateImportedModels(File file) async {
@@ -236,7 +236,7 @@ class Migration040 extends Migration {
   }
 
   // ---------------------------------------------------------------------------
-  // 应用偏好 / 状态类配置迁移
+  // Migration of app preference / state configuration
   // ---------------------------------------------------------------------------
 
   Future<void> _migrateModelManagerSettings(File file) async {
@@ -397,7 +397,7 @@ class Migration040 extends Migration {
       entries['locale'] = raw['locale'];
     }
 
-    // 其余顶层布尔键（兼容 SystemPrefsService.setBool(key, value)）
+    // Remaining top-level boolean keys (compatible with SystemPrefsService.setBool(key, value))
     raw.forEach((k, v) {
       if (k == 'theme' || k == 'wallpaper' || k == 'locale' || k == 'version') {
         return;
@@ -432,13 +432,13 @@ class Migration040 extends Migration {
   }
 
   // ===========================================================================
-  // schema 升级辅助
+  // Schema upgrade helpers
   // ===========================================================================
 
-  /// 把单个旧版远端模型 JSON 升级为 [RemoteModelRecord]
+  /// Upgrade a single legacy remote model JSON to [RemoteModelRecord]
   ///
-  /// - `type` 字段（旧）→ `task`
-  /// - `capabilities.vision == true` → 把 image 注入 input modalities
+  /// - `type` field (legacy) -> `task`
+  /// - `capabilities.vision == true` -> inject image into the input modalities
   RemoteModelRecord? _remoteRecordFromLegacyJson(Map<String, dynamic> m) {
     final id = m['id'] as String?;
     if (id == null || id.isEmpty) return null;
@@ -511,7 +511,7 @@ class Migration040 extends Migration {
   }
 
   // ===========================================================================
-  // I/O 工具
+  // I/O utilities
   // ===========================================================================
 
   Future<Map<String, dynamic>?> _readJsonObject(File file) async {
@@ -530,10 +530,10 @@ class Migration040 extends Migration {
     }
   }
 
-  /// 解析迁移期间需要扫描的模型目录
+  /// Resolve the model directories that need to be scanned during the migration
   ///
-  /// 默认目录是 `<appSupportDir>/models/`；同时如果用户曾启用过自定义缓存目录，
-  /// 也会把它加入扫描列表，防止旧 JSON 被遗漏。
+  /// The default directory is `<appSupportDir>/models/`; if the user ever enabled a custom cache directory,
+  /// it is also added to the scan list, so legacy JSON is not missed.
   Future<List<String>> _resolveModelsDirs(String appSupportPath) async {
     final dirs = <String>{path.join(appSupportPath, 'models')};
 
@@ -559,7 +559,7 @@ class Migration040 extends Migration {
     return dirs.where((d) => Directory(d).existsSync()).toList();
   }
 
-  /// `~/.agentos/`（旧版用户配置目录）；环境变量缺失时返回 null。
+  /// `~/.agentos/` (the legacy user configuration directory); returns null when the environment variable is missing.
   String? _agentosDirInHome() {
     final home = Platform.environment['HOME'] ??
         Platform.environment['USERPROFILE'] ??

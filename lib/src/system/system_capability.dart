@@ -1,12 +1,12 @@
 import 'system_info_service.dart';
 
-/// 加速后端类型
+/// Acceleration backend type
 enum Backend {
-  cpu,   // 纯 CPU
-  metal, // Apple Metal（macOS）
-  cuda;  // NVIDIA CUDA（Windows/Linux）
+  cpu,   // Pure CPU
+  metal, // Apple Metal (macOS)
+  cuda;  // NVIDIA CUDA (Windows/Linux)
 
-  /// 显示名称
+  /// Display name
   String get displayName {
     switch (this) {
       case Backend.cpu:
@@ -19,14 +19,14 @@ enum Backend {
   }
 }
 
-/// RAM 等级
+/// RAM tier
 enum RAMTier {
   low,    // < 8GB
   medium, // 8-16GB
   high,   // 16-32GB
   ultra;  // >= 32GB
 
-  /// 显示名称
+  /// Display name
   String get displayName {
     switch (this) {
       case RAMTier.low:
@@ -41,28 +41,28 @@ enum RAMTier {
   }
 }
 
-/// 系统能力抽象
-/// 将 SystemInfo 映射为推荐系统所需的能力描述
+/// System capability abstraction
+/// Maps SystemInfo to the capability description needed by the recommendation system
 class SystemCapability {
-  /// 操作系统（'macos', 'windows', 'linux'）
+  /// Operating system ('macos', 'windows', 'linux')
   final String os;
 
-  /// CPU 架构（'arm64', 'x64'）
+  /// CPU architecture ('arm64', 'x64')
   final String arch;
 
-  /// 系统内存（GB）
+  /// System memory (GB)
   final double ramGB;
 
-  /// 加速后端
+  /// Acceleration backend
   final Backend backend;
 
-  /// RAM 等级
+  /// RAM tier
   final RAMTier ramTier;
 
-  /// CPU 核心数
+  /// Number of CPU cores
   final int cpuCores;
 
-  /// 是否支持 SIMD（AVX2/NEON 等）
+  /// Whether SIMD is supported (AVX2/NEON, etc.)
   final bool hasSIMD;
 
   const SystemCapability({
@@ -75,21 +75,21 @@ class SystemCapability {
     required this.hasSIMD,
   });
 
-  /// 从 SystemInfo 转换
+  /// Convert from SystemInfo
   factory SystemCapability.fromSystemInfo(SystemInfo info) {
-    // 1. 映射 OS
+    // 1. map the OS
     final os = _mapOS(info.os);
 
-    // 2. 映射架构
+    // 2. map the architecture
     final arch = _mapArch(info.arch);
 
-    // 3. 检测 backend
+    // 3. detect the backend
     final backend = _detectBackend(info);
 
-    // 4. 计算 RAM 等级
+    // 4. compute the RAM tier
     final ramTier = _calculateRAMTier(info.totalMemoryGB);
 
-    // 5. 检测 SIMD
+    // 5. detect SIMD
     final hasSIMD = info.simdSupport.hasAVX2 || 
                     info.simdSupport.hasAVX || 
                     info.simdSupport.hasNEON;
@@ -105,7 +105,7 @@ class SystemCapability {
     );
   }
 
-  /// 映射操作系统
+  /// Map the operating system
   static String _mapOS(OSType os) {
     switch (os) {
       case OSType.macOS:
@@ -119,7 +119,7 @@ class SystemCapability {
     }
   }
 
-  /// 映射 CPU 架构
+  /// Map the CPU architecture
   static String _mapArch(CPUArch arch) {
     switch (arch) {
       case CPUArch.arm64:
@@ -131,19 +131,19 @@ class SystemCapability {
     }
   }
 
-  /// 检测加速后端
+  /// Detect the acceleration backend
   static Backend _detectBackend(SystemInfo info) {
-    // Apple Silicon 默认使用 Metal
+    // Apple Silicon uses Metal by default
     if (info.isAppleSilicon) {
       return Backend.metal;
     }
 
-    // TODO: 检测 NVIDIA GPU（需要系统调用）
-    // 暂时默认 CPU
+    // TODO: detect NVIDIA GPUs (requires system calls)
+    // Default to CPU for now
     return Backend.cpu;
   }
 
-  /// 计算 RAM 等级
+  /// Compute the RAM tier
   static RAMTier _calculateRAMTier(double ramGB) {
     if (ramGB < 8) return RAMTier.low;
     if (ramGB < 16) return RAMTier.medium;
@@ -151,24 +151,24 @@ class SystemCapability {
     return RAMTier.ultra;
   }
 
-  /// 获取推荐的量化方案列表（优先级排序）
+  /// Get the list of recommended quantization schemes (sorted by priority)
   List<String> getRecommendedQuantizations() {
     return QuantRecommender.recommend(backend, ramTier);
   }
 
-  /// 获取最大可承载模型参数规模（B）
+  /// Get the maximum model parameter scale that can be supported (B)
   double getMaxModelSizeB() {
-    // 基于内存和量化的粗略估算
-    // 假设使用 Q4_K_M (0.6 factor)
-    // 预留 4GB 系统内存和 2GB overhead
+    // A rough estimate based on memory and quantization
+    // Assume Q4_K_M is used (0.6 factor)
+    // Reserve 4GB of system memory and 2GB of overhead
     final availableRAM = (ramGB - 6).clamp(2, ramGB);
     
-    // Q4_K_M: 7B 模型约需 5-6GB
-    // 近似公式: maxB = availableRAM / 0.8
+    // Q4_K_M: a 7B model needs about 5-6GB
+    // Approximate formula: maxB = availableRAM / 0.8
     return availableRAM / 0.8;
   }
 
-  /// 是否为 Apple Silicon
+  /// Whether it is Apple Silicon
   bool get isAppleSilicon => os == 'macos' && arch == 'arm64';
 
   @override
@@ -178,13 +178,13 @@ class SystemCapability {
   }
 }
 
-/// 量化方案推荐器
+/// Quantization scheme recommender
 class QuantRecommender {
-  /// 根据 backend 和 RAM 等级推荐量化方案
+  /// Recommends quantization schemes according to the backend and RAM tier
   /// 
-  /// 返回按优先级排序的量化列表
+  /// Returns a list of quantizations sorted by priority
   static List<String> recommend(Backend backend, RAMTier ramTier) {
-    // Metal 后端推荐
+    // Metal backend recommendation
     if (backend == Backend.metal) {
       switch (ramTier) {
         case RAMTier.ultra:
@@ -198,7 +198,7 @@ class QuantRecommender {
       }
     }
 
-    // CUDA 后端推荐
+    // CUDA backend recommendation
     if (backend == Backend.cuda) {
       switch (ramTier) {
         case RAMTier.ultra:
@@ -212,7 +212,7 @@ class QuantRecommender {
       }
     }
 
-    // CPU 后端推荐（保守）
+    // CPU backend recommendation (conservative)
     switch (ramTier) {
       case RAMTier.ultra:
         return ['Q4_K_M', 'Q5_K_M', 'Q6_K', 'Q8_0'];

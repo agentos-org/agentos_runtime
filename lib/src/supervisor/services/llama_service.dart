@@ -13,8 +13,8 @@ import '../../model/model_repository.dart' show ModelTask;
 import '../process_registry.dart';
 import 'server_failure_extractor.dart';
 
-/// 单个 llama.cpp 服务实例
-/// 管理一个特定类型模型的服务进程
+/// A single llama.cpp service instance
+/// Manages the service process of a model of one specific type
 class LlamaServiceInstance {
   static final Logger _logger = AppLogger.llamaService;
   
@@ -30,49 +30,49 @@ class LlamaServiceInstance {
   String? _libraryPath;
   final List<String> _recentStderr = [];
 
-  /// 是否为主动调用 stopServer 触发的退出（用于区分崩溃 / 正常停止）
+  /// Whether the exit was triggered by an explicit stopServer call (used to distinguish a crash from a normal stop)
   bool _stopRequested = false;
-  /// 本轮连续自愈重启次数（成功稳定运行一段时间后清零）
+  /// Number of consecutive self-healing restarts in this round (reset to zero after running stably for a while)
   int _autoRestartCount = 0;
-  /// 最近一次成功进入 running 状态的时刻
+  /// Time of the most recent successful entry into the running state
   DateTime? _runningSince;
-  /// 最近一次启动参数，用于运行期崩溃后自愈重启
+  /// Parameters of the most recent start, used for self-healing restarts after a runtime crash
   _StartParams? _lastStartParams;
 
-  /// 运行期非预期崩溃时最多自愈重启次数（超过则放弃并对外报错，避免无限崩溃循环）
+  /// Maximum number of self-healing restarts after an unexpected runtime crash (beyond that it gives up and reports an error externally, to avoid an endless crash loop)
   static const int _maxAutoRestart = 3;
-  /// 持续稳定运行超过该时长后，认为已恢复，清零自愈计数
+  /// After running stably for longer than this duration, it is considered recovered and the self-healing counter is reset
   static const Duration _autoRestartResetWindow = Duration(seconds: 60);
 
   LlamaServiceInstance(this.modelType);
   
-  /// 当前模型别名
+  /// Current model alias
   String? get currentModelAlias => _currentModelAlias;
 
-  /// 服务状态流
+  /// Service status stream
   Stream<LlamaServerStatus> get statusStream => _statusController.stream;
 
-  /// 当前是否运行中
+  /// Whether it is currently running
   bool get isRunning => _isRunning;
 
-  /// 当前端口
+  /// Current port
   int get currentPort => _currentPort;
 
-  /// 当前模型路径
+  /// Current model path
   String? get currentModelPath => _currentModelPath;
   
-  /// 当前模型 ID
+  /// Current model ID
   String? get currentModelId => _currentModelId;
 
-  /// 当前子进程 PID（未运行时为 null），供监控/资源采样使用
+  /// PID of the current child process (null when not running), used for monitoring/resource sampling
   int? get pid => _serverProcess?.pid;
 
-  /// API 基础地址
+  /// API base address
   String get apiBaseUrl => 'http://127.0.0.1:$_currentPort';
 
-  /// 启动服务
+  /// Start the service
   /// 
-  /// [mmprojPath] 多模态投影器文件路径（VLM 模型和多模态嵌入模型需要）
+  /// [mmprojPath] path of the multimodal projector file (needed by VLM models and multimodal embedding models)
   Future<LlamaStartResult> startServer({
     required String modelPath,
     required String modelId,
@@ -84,7 +84,7 @@ class LlamaServiceInstance {
     int gpuLayers = 0,
     int threads = 0,
   }) async {
-    // 如果已在运行，直接返回成功（不再自动停止）
+    // If it is already running, return success directly (no longer stops automatically)
     if (_isRunning) {
       return LlamaStartResult(
         success: true,
@@ -92,7 +92,7 @@ class LlamaServiceInstance {
       );
     }
 
-    // 记录本轮启动参数 + 重置主动停止标记，供运行期崩溃后自愈重启使用
+    // Record the start parameters of this round + reset the explicit-stop flag, for self-healing restarts after a runtime crash
     _stopRequested = false;
     _lastStartParams = _StartParams(
       modelPath: modelPath,
@@ -106,7 +106,7 @@ class LlamaServiceInstance {
       threads: threads,
     );
 
-    // 检查模型文件是否存在
+    // Check whether the model file exists
     final modelFile = File(modelPath);
     if (!await modelFile.exists()) {
       return LlamaStartResult(
@@ -115,8 +115,8 @@ class LlamaServiceInstance {
       );
     }
 
-    // 记录模型文件大小，用于动态计算启动超时时间
-    // 大模型 + 慢速存储（如外置硬盘）加载可能远超固定 30s 超时
+    // Record the model file size, used to compute the startup timeout dynamically
+    // Loading a large model + slow storage (such as an external drive) may take far longer than a fixed 30s timeout
     int totalModelBytes = 0;
     try {
       totalModelBytes = await modelFile.length();
@@ -130,10 +130,10 @@ class LlamaServiceInstance {
       totalModelBytes = 0;
     }
 
-    // 获取系统信息
+    // Get the system information
     final systemInfo = await SystemInfoService.instance.getSystemInfo();
 
-    // 确定二进制路径
+    // Determine the binary path
     final binaryPath = binPath ?? await _findBinaryPath(systemInfo);
     if (binaryPath == null) {
       return LlamaStartResult(
@@ -142,7 +142,7 @@ class LlamaServiceInstance {
       );
     }
 
-    // 检查二进制是否存在
+    // Check whether the binary exists
     final binaryFile = File(binaryPath);
     if (!await binaryFile.exists()) {
       return LlamaStartResult(
@@ -151,7 +151,7 @@ class LlamaServiceInstance {
       );
     }
 
-    // 动态分配端口
+    // Allocate a port dynamically
     if (port != null) {
       _currentPort = port;
     } else {
@@ -165,14 +165,14 @@ class LlamaServiceInstance {
       _currentPort = availablePort;
     }
 
-    // 确定线程数
+    // Determine the thread count
     final numThreads = threads > 0 ? threads : (systemInfo.cpuCores ~/ 2).clamp(1, 8);
     
-    // 计算模型别名（去除量化后缀）
+    // Compute the model alias (with the quantization suffix removed)
     final alias = modelAlias ?? _extractAlias(modelId);
     _currentModelAlias = alias;
 
-    // 构建启动参数
+    // Build the start arguments
     final args = [
       '--model', modelPath,
       '--alias', alias,
@@ -182,42 +182,42 @@ class LlamaServiceInstance {
       '--threads', numThreads.toString(),
     ];
 
-    // GPU 加速参数
+    // GPU acceleration arguments
     if (gpuLayers > 0) {
       args.addAll(['--n-gpu-layers', gpuLayers.toString()]);
     }
 
-    // Embedding 模型需要 --embeddings 参数和足够大的 batch size
+    // Embedding models need the --embeddings argument and a large enough batch size
     if (modelType == ModelTask.embedding) {
       args.add('--embeddings');
-      // 设置 batch size 与 context size 一致，确保能处理长文本输入
-      // 默认 512 太小，会导致 "input is too large to process" 错误
+      // Set the batch size equal to the context size, to make sure long text inputs can be handled
+      // The default 512 is too small and causes the "input is too large to process" error
       args.addAll(['-b', contextSize.toString()]);
-      // 根据是否为多模态嵌入模型选择不同的 pooling 类型和启动参数：
+      // Choose a different pooling type and start arguments depending on whether it is a multimodal embedding model:
       if (mmprojPath != null) {
-        // 多模态嵌入模型（如 Qwen3-VL-Embedding）使用 last token pooling
+        // Multimodal embedding models (such as Qwen3-VL-Embedding) use last token pooling
         args.addAll(['--pooling', 'last']);
-        // 跳过 warmup 以规避 llama.cpp 上游 bug（ggml-org/llama.cpp#18737）
-        // qwen3vl 架构在 pooling + warmup 时会触发 tensor out of bounds 断言失败
-        // 等待上游 PR #18745 合并后可移除此参数
+        // Skip warmup to work around an upstream llama.cpp bug (ggml-org/llama.cpp#18737)
+        // The qwen3vl architecture triggers a tensor out of bounds assertion failure during pooling + warmup
+        // This argument can be removed once upstream PR #18745 is merged
         args.add('--no-warmup');
       } else {
-        // 纯文本嵌入模型不指定 pooling，由 llama.cpp 从模型元数据自动推断。
-        // 但必须同时抬高 n_ubatch（物理批）：带 pooling 的非因果嵌入要求整条序列
-        // 落在同一个 ubatch 内，而 -ub 默认仅 512，且不会随 -b 提升。
-        // 单段 token 数超过 512（中文文本极易触发）会导致 llama.cpp 断言/abort，
-        // 在 Windows 上表现为进程崩溃退出码 0xC0000409。
-        // mmproj 分支已在下方单独设置 -ub，故此处仅处理纯文本场景。
+        // Text-only embedding models do not specify pooling, and llama.cpp infers it automatically from the model metadata.
+        // But n_ubatch (the physical batch) must also be raised: non-causal embeddings with pooling require the whole sequence
+        // to fall within a single ubatch, while -ub defaults to only 512 and does not rise with -b.
+        // A single segment with more than 512 tokens (very easy to hit with Chinese text) causes a llama.cpp assertion/abort,
+        // which shows up on Windows as a process crash with exit code 0xC0000409.
+        // The mmproj branch sets -ub separately below, so only the text-only scenario is handled here.
         args.addAll(['-ub', contextSize.toString()]);
       }
     }
     
-    // 决策模型（/v1/systemone）：与嵌入模型同属"一次前向 + 决策头"，
-    // llama-server 会根据 GGUF 元数据（{arch}.decision.type）自动启用 embedding 模式，
-    // 因此不能（也不需要）传 --embeddings。
-    // 但 llama-server 默认 n_batch = n_ubatch = 512，输入（state + 问题）超过 512 token
-    // 会直接失败，必须把 -b/-ub 抬高到不小于上下文长度。
-    // 带 mmproj 的多模态决策模型（如 Clef）图像 token 也要落在同一 ubatch 内，至少 4096。
+    // Decision models (/v1/systemone): like embedding models they belong to "one forward pass + a decision head",
+    // and llama-server automatically enables embedding mode based on the GGUF metadata ({arch}.decision.type),
+    // so --embeddings must not (and need not) be passed.
+    // But llama-server defaults to n_batch = n_ubatch = 512, and an input (state + question) over 512 tokens
+    // fails outright, so -b/-ub must be raised to no less than the context length.
+    // For multimodal decision models with an mmproj (such as Clef), the image tokens must also fit in the same ubatch, at least 4096.
     final isDecision = modelType == ModelTask.decision;
     if (isDecision) {
       final decisionBatch =
@@ -226,14 +226,14 @@ class LlamaServiceInstance {
       args.addAll(['-ub', decisionBatch.toString()]);
     }
 
-    // 需要 mmproj 的模型（VLM 模型、多模态嵌入模型等）
+    // Models that need an mmproj (VLM models, multimodal embedding models, etc.)
     if (mmprojPath != null) {
       final mmprojFile = File(mmprojPath);
       if (await mmprojFile.exists()) {
         args.addAll(['--mmproj', mmprojPath]);
-        // 多模态模型需要较大的 ubatch 来处理图像 token
-        // 图像编码后可能产生 1000+ token，需要 ubatch >= n_tokens
-        // 决策模型已在上方按 max(ctx, 4096) 设置，避免重复参数覆盖
+        // Multimodal models need a larger ubatch to process image tokens
+        // Image encoding may produce 1000+ tokens, so ubatch >= n_tokens is required
+        // Decision models were already set above to max(ctx, 4096), to avoid overriding with duplicate arguments
         if (!isDecision) {
           args.addAll(['-ub', '4096']);
         }
@@ -246,7 +246,7 @@ class LlamaServiceInstance {
       }
     }
 
-    // macOS Metal 加速
+    // macOS Metal acceleration
     if (systemInfo.isAppleSilicon && gpuLayers == 0) {
       args.addAll(['--n-gpu-layers', '999']);
     }
@@ -258,22 +258,22 @@ class LlamaServiceInstance {
     ));
 
     try {
-      // 验证执行权限（Unix 系统）
+      // Verify execute permission (Unix systems)
       if (!Platform.isWindows) {
         final stat = FileStat.statSync(binaryPath);
         final mode = stat.mode;
-        // 检查是否有执行权限 (0x49 = 0111 in octal, 即 owner/group/other 的执行位)
+        // Check for execute permission (0x49 = 0111 in octal, i.e. the execute bits of owner/group/other)
         if ((mode & 0x49) == 0) {
           await Process.run('chmod', ['+x', binaryPath]);
         }
         
-        // macOS: 移除隔离属性，避免 Gatekeeper 阻止运行
+        // macOS: remove the quarantine attributes to prevent Gatekeeper from blocking the run
         if (Platform.isMacOS && _libraryPath != null) {
           await Process.run('xattr', ['-rd', 'com.apple.quarantine', _libraryPath!]);
         }
       }
 
-      // 设置动态库搜索路径
+      // Set the dynamic library search path
       final environment = <String, String>{};
       if (_libraryPath != null) {
         if (Platform.isMacOS) {
@@ -304,15 +304,15 @@ class LlamaServiceInstance {
         _logger.warning('[${modelType.displayName}] $data');
       });
 
-      // 监听进程退出
+      // Listen for the process exit
       _serverProcess!.exitCode.then((code) {
         final wasRunning = _isRunning;
         _isRunning = false;
         _currentModelId = null;
 
-        // 运行期非预期崩溃（已成功 running 且非主动停止）：
-        // 1) 输出最近 stderr，便于定位原生崩溃原因（如 ubatch 越界、GPU 错误等）；
-        // 2) 在有限次数内尝试自愈重启，超过上限则放弃并对外报错，避免无限崩溃循环。
+        // Unexpected runtime crash (already running successfully and not an explicit stop):
+        // 1) output the recent stderr, to help locate the native crash cause (such as ubatch out of bounds, GPU errors, etc.);
+        // 2) try a self-healing restart within a limited number of times, and give up beyond the limit and report an error externally, to avoid an endless crash loop.
         if (wasRunning && !_stopRequested) {
           final stderrDump = _recentStderr.isEmpty
               ? '(无 stderr 输出)'
@@ -353,8 +353,8 @@ class LlamaServiceInstance {
         ));
       });
 
-      // 等待服务就绪或进程提前退出
-      // 超时时间根据模型大小动态计算：大模型在慢速存储上加载较慢
+      // Wait for the service to be ready or the process to exit early
+      // The timeout is computed dynamically from the model size: large models load slowly on slow storage
       final startupTimeout = _computeStartupTimeout(totalModelBytes);
       _logger.fine(
         '[${modelType.displayName}] 启动超时设置为 ${startupTimeout.inSeconds}s '
@@ -365,7 +365,7 @@ class LlamaServiceInstance {
       );
       
       if (outcome.kind == _StartupKind.ready) {
-        // 二次检查：health check 通过但 GPU backend 可能已损坏
+        // Double check: the health check passed but the GPU backend may be broken
         if (ServerFailureExtractor.hasCriticalGpuErrors(_recentStderr)) {
           _recentStderr.clear();
           await stopServer();
@@ -381,7 +381,7 @@ class LlamaServiceInstance {
         _runningSince = DateTime.now();
         _recentStderr.clear();
         
-        // 注册进程到 ProcessRegistry
+        // Register the process in the ProcessRegistry
         await ProcessRegistry.instance.registerProcess(
           pid: _serverProcess!.pid,
           port: _currentPort,
@@ -459,9 +459,9 @@ class LlamaServiceInstance {
     }
   }
 
-  /// 停止服务
+  /// Stop the service
   Future<void> stopServer() async {
-    // 标记为主动停止，避免 exitCode 监听误判为崩溃而触发自愈重启
+    // Mark as an explicit stop, so the exitCode listener does not misjudge it as a crash and trigger a self-healing restart
     _stopRequested = true;
     _autoRestartCount = 0;
     _runningSince = null;
@@ -481,7 +481,7 @@ class LlamaServiceInstance {
       _serverProcess = null;
     }
     
-    // 从 ProcessRegistry 注销进程
+    // Unregister the process from the ProcessRegistry
     if (pidToUnregister != null) {
       await ProcessRegistry.instance.unregisterProcess(pidToUnregister);
     }
@@ -497,10 +497,10 @@ class LlamaServiceInstance {
     ));
   }
 
-  /// 是否应在运行期崩溃后自愈重启
+  /// Whether to self-heal and restart after a runtime crash
   ///
-  /// - 若上一次成功运行已持续超过 [_autoRestartResetWindow]，认为已恢复正常，先清零计数；
-  /// - 仅在保存了启动参数、且连续崩溃次数未超过上限时才重启。
+  /// - if the last successful run lasted longer than [_autoRestartResetWindow], it is considered back to normal and the counter is reset first;
+  /// - restart only when the start parameters were saved and the number of consecutive crashes has not exceeded the limit.
   bool _shouldAutoRestart() {
     final since = _runningSince;
     if (since != null &&
@@ -510,13 +510,13 @@ class LlamaServiceInstance {
     return _lastStartParams != null && _autoRestartCount < _maxAutoRestart;
   }
 
-  /// 使用上一次启动参数自愈重启
+  /// Self-healing restart using the previous start parameters
   Future<void> _autoRestart() async {
     final params = _lastStartParams;
     if (params == null) {
       return;
     }
-    // 注销已退出进程并清空句柄，确保 startServer 重新走完整启动流程
+    // Unregister the exited process and clear the handles, so that startServer goes through the full start flow again
     final deadProcess = _serverProcess;
     _serverProcess = null;
     if (deadProcess != null) {
@@ -524,7 +524,7 @@ class LlamaServiceInstance {
     }
     _currentModelPath = null;
 
-    // 端口可能尚未完全释放，稍作等待
+    // The port may not be fully released yet, wait a moment
     await Future.delayed(const Duration(milliseconds: 500));
 
     try {
@@ -557,7 +557,7 @@ class LlamaServiceInstance {
     }
   }
 
-  /// 健康检查
+  /// Health check
   Future<bool> healthCheck() async {
     if (!_isRunning) return false;
     
@@ -572,7 +572,7 @@ class LlamaServiceInstance {
     }
   }
 
-  /// 查找可用端口：优先使用首选端口，被占用时由 OS 随机分配
+  /// Find an available port: use the preferred port first, and let the OS assign one at random when it is occupied
   Future<int?> _findAvailablePort() async {
     final preferred = modelType.preferredPort;
     if (await _tryBindPort(preferred)) {
@@ -593,7 +593,7 @@ class LlamaServiceInstance {
     }
   }
 
-  /// 尝试绑定指定端口，成功立即释放并返回 true
+  /// Try to bind the given port; on success release it immediately and return true
   Future<bool> _tryBindPort(int port) async {
     try {
       final socket = await ServerSocket.bind('127.0.0.1', port);
@@ -604,25 +604,25 @@ class LlamaServiceInstance {
     }
   }
   
-  /// 查找占用指定端口的进程信息
-  /// 返回: (pid, processName) 或 null
+  /// Find information about the process occupying the given port
+  /// Returns: (pid, processName) or null
   Future<(int, String)?> _findProcessOnPort(int port) async {
     try {
       if (Platform.isMacOS || Platform.isLinux) {
-        // 使用 lsof 查找占用端口的进程
+        // Use lsof to find the process occupying the port
         final result = await Process.run('lsof', ['-i', ':$port', '-t']);
         if (result.exitCode == 0) {
           final pidStr = result.stdout.toString().trim().split('\n').first;
           final pid = int.tryParse(pidStr);
           if (pid != null) {
-            // 获取进程名
+            // Get the process name
             final psResult = await Process.run('ps', ['-p', pid.toString(), '-o', 'comm=']);
             final processName = psResult.stdout.toString().trim();
             return (pid, processName);
           }
         }
       } else if (Platform.isWindows) {
-        // Windows 使用 netstat
+        // Windows uses netstat
         final result = await Process.run('netstat', ['-ano']);
         if (result.exitCode == 0) {
           final lines = result.stdout.toString().split('\n');
@@ -632,7 +632,7 @@ class LlamaServiceInstance {
               if (parts.isNotEmpty) {
                 final pid = int.tryParse(parts.last);
                 if (pid != null) {
-                  // 获取进程名
+                  // Get the process name
                   final taskResult = await Process.run('tasklist', ['/FI', 'PID eq $pid', '/FO', 'CSV', '/NH']);
                   final taskOutput = taskResult.stdout.toString().trim();
                   if (taskOutput.isNotEmpty) {
@@ -651,9 +651,9 @@ class LlamaServiceInstance {
     return null;
   }
   
-  /// 尝试终止占用端口的进程
-  /// 只终止本应用的残留进程（llama-server, whisper-server）
-  /// 返回: 是否成功终止
+  /// Try to terminate the process occupying the port
+  /// Only terminate leftover processes of this app (llama-server, whisper-server)
+  /// Returns: whether the termination succeeded
   Future<bool> _tryKillProcessOnPort(int port) async {
     final processInfo = await _findProcessOnPort(port);
     if (processInfo == null) {
@@ -663,7 +663,7 @@ class LlamaServiceInstance {
     final (pid, processName) = processInfo;
     final lowerName = processName.toLowerCase();
     
-    // 只终止本应用的服务进程
+    // Only terminate service processes of this app
     final isOurProcess = lowerName.contains('llama-server') || 
                          lowerName.contains('llama_server') ||
                          lowerName.contains('whisper-server') ||
@@ -680,15 +680,15 @@ class LlamaServiceInstance {
       if (Platform.isWindows) {
         await Process.run('taskkill', ['/F', '/PID', pid.toString()]);
       } else {
-        // 先尝试 SIGTERM
+        // Try SIGTERM first
         Process.killPid(pid, ProcessSignal.sigterm);
         await Future.delayed(const Duration(milliseconds: 300));
         
-        // 如果还在运行，使用 SIGKILL
+        // If it is still running, use SIGKILL
         try {
           Process.killPid(pid, ProcessSignal.sigkill);
         } catch (_) {
-          // 进程可能已经退出
+          // The process may have already exited
         }
       }
       return true;
@@ -698,9 +698,9 @@ class LlamaServiceInstance {
     }
   }
 
-  /// 查找 llama-server 二进制路径
+  /// Find the llama-server binary path
   /// 
-  /// Windows 上 Vulkan 版本优先，找不到则回退到普通版本
+  /// On Windows the Vulkan version takes priority, falling back to the normal version when not found
   Future<String?> _findBinaryPath(SystemInfo systemInfo) async {
     final binDir = SystemInfoService.instance.getLlamaBinaryDirectory(systemInfo);
     final binaryName = SystemInfoService.instance.getBinaryName(systemInfo);
@@ -708,7 +708,7 @@ class LlamaServiceInstance {
     final result = await _searchBinaryInPaths(binDir, binaryName);
     if (result != null) return result;
     
-    // Vulkan 版本不存在时回退到普通版本
+    // Fall back to the normal version when the Vulkan version does not exist
     if (systemInfo.simdSupport.hasVulkan && binDir.contains('-vulkan')) {
       final fallbackBinDir = binDir.replaceAll('-vulkan', '');
       _logger.info('Vulkan 版本未找到，回退到: $fallbackBinDir');
@@ -727,18 +727,18 @@ class LlamaServiceInstance {
         return foundPath;
       }
     } catch (e) {
-      // 忽略
+      // Ignore
     }
     
     return null;
   }
   
-  /// 在标准路径中搜索二进制文件
+  /// Search for the binary file in the standard paths
   Future<String?> _searchBinaryInPaths(String binDir, String binaryName) async {
     final possiblePaths = <String>[];
     
     final executableDir = path.dirname(Platform.resolvedExecutable);
-    // 宿主注入的查找根目录（嵌入式部署等，优先级最高）
+    // Lookup root directory injected by the host (embedded deployment, etc.; highest priority)
     if (RuntimeEnv.isBound) {
       for (final root in RuntimeEnv.binSearchPaths) {
         possiblePaths.add(path.join(root, 'bin', binDir, binaryName));
@@ -827,9 +827,9 @@ class LlamaServiceInstance {
     return null;
   }
   
-  /// 从模型 ID 中提取别名（去除量化后缀）
+  /// Extract the alias from the model ID (with the quantization suffix removed)
   String _extractAlias(String modelId) {
-    // 匹配常见的量化后缀模式
+    // Match common quantization suffix patterns
     final quantPatterns = [
       RegExp(r'[-_](q[0-9]+_[0-9a-z_]+)$', caseSensitive: false),  // -q4_k_m, _q8_0
       RegExp(r'[-_](q[0-9]+)$', caseSensitive: false),              // -q4, _q8
@@ -851,12 +851,12 @@ class LlamaServiceInstance {
     }
   }
 
-  /// 根据模型文件总大小动态计算启动超时时间
+  /// Compute the startup timeout dynamically from the total model file size
   ///
-  /// 健康检查每 0.5s 轮询一次、就绪后立即返回，进程异常退出也会被即时捕获，
-  /// 因此放宽上限不会拖慢正常启动，只是为慢速存储 / 大模型预留足够的加载时间。
+  /// The health check polls every 0.5s and returns immediately once ready, and an abnormal process exit is also caught instantly,
+  /// so raising the upper limit does not slow down a normal startup; it only reserves enough loading time for slow storage / large models.
   ///
-  /// 公式：基础 60s + 每 GB 增加 15s，并限制在 [60s, 600s] 区间。
+  /// Formula: base 60s + 15s per GB, limited to the range [60s, 600s].
   static Duration _computeStartupTimeout(int totalBytes) {
     const baseSeconds = 60;
     const perGbSeconds = 15;
@@ -880,7 +880,7 @@ class LlamaServiceInstance {
     final endTime = DateTime.now().add(timeout);
 
     while (DateTime.now().isBefore(endTime)) {
-      // 检查进程是否已退出
+      // Check whether the process has exited
       final exitResult = await Future.any<Object?>([
         exitFuture.then((code) => code),
         Future.delayed(const Duration(milliseconds: 500), () => null),
@@ -890,7 +890,7 @@ class LlamaServiceInstance {
         return _StartupOutcome.exited(exitResult);
       }
 
-      // 尝试 health check
+      // Try the health check
       try {
         final response = await http.get(
           Uri.parse('$apiBaseUrl/health'),
@@ -900,7 +900,7 @@ class LlamaServiceInstance {
           return _StartupOutcome.ready;
         }
       } catch (e) {
-        // 服务还未就绪
+        // The service is not ready yet
       }
     }
 
@@ -913,43 +913,43 @@ class LlamaServiceInstance {
   }
 }
 
-/// llama.cpp 服务管理器
-/// 负责启动、停止和管理本地 llama.cpp server 进程
-/// 支持按模型 ID 管理多个服务实例，无数量限制
+/// llama.cpp service manager
+/// Responsible for starting, stopping and managing the local llama.cpp server processes
+/// Supports managing multiple service instances by model ID, with no limit on the number
 class LlamaService {
   static LlamaService? _instance;
   static LlamaService get instance => _instance ??= LlamaService._();
 
   LlamaService._();
 
-  /// 按模型 ID 管理的服务实例（支持同时运行多个模型，包括同类型）
+  /// Service instances managed by model ID (several models, including ones of the same type, can run at the same time)
   final Map<String, LlamaServiceInstance> _instances = {};
   
-  /// 全局状态流控制器
+  /// Global status stream controller
   final _statusController = StreamController<LlamaServerStatus>.broadcast();
   
-  /// 全局服务状态流
+  /// Global service status stream
   Stream<LlamaServerStatus> get statusStream => _statusController.stream;
 
-  /// 获取指定模型 ID 的服务实例
+  /// Get the service instance of the given model ID
   LlamaServiceInstance? getInstance(String modelId) => _instances[modelId];
   
-  /// 获取所有正在运行的服务实例
+  /// Get all running service instances
   List<LlamaServiceInstance> get runningInstances => 
       _instances.values.where((i) => i.isRunning).toList();
   
-  /// 获取指定类型所有正在运行的服务实例
+  /// Get all running service instances of the given type
   List<LlamaServiceInstance> getRunningInstancesByType(ModelTask type) =>
       _instances.values.where((i) => i.isRunning && i.modelType == type).toList();
   
-  /// 检查指定模型是否在运行
+  /// Check whether the given model is running
   bool isModelRunning(String modelId) => _instances[modelId]?.isRunning ?? false;
   
-  /// 检查指定类型是否有服务在运行
+  /// Check whether any service of the given type is running
   bool isRunning(ModelTask type) => 
       _instances.values.any((i) => i.isRunning && i.modelType == type);
   
-  /// 获取指定类型所有运行中的模型 ID
+  /// Get the IDs of all running models of the given type
   List<String> getRunningModelIds(ModelTask type) {
     return _instances.values
         .where((i) => i.isRunning && i.modelType == type)
@@ -957,19 +957,19 @@ class LlamaService {
         .toList();
   }
   
-  /// 获取指定模型的端口
+  /// Get the port of the given model
   int? getPortByModelId(String modelId) => _instances[modelId]?.currentPort;
   
-  /// 获取指定模型的 API 基础地址
+  /// Get the API base address of the given model
   String? getApiBaseUrlByModelId(String modelId) => _instances[modelId]?.apiBaseUrl;
   
-  /// 根据模型名称/别名查找运行中的实例
+  /// Find a running instance by model name/alias
   /// 
-  /// OpenAI API 请求中的 model 字段可能是模型 ID 或别名
+  /// The model field in an OpenAI API request may be a model ID or an alias
   LlamaServiceInstance? getInstanceByModelName(String modelName) {
     for (final instance in _instances.values) {
       if (!instance.isRunning) continue;
-      // 匹配模型 ID 或别名
+      // Match the model ID or alias
       if (instance.currentModelId == modelName || 
           instance.currentModelAlias == modelName) {
         return instance;
@@ -978,21 +978,21 @@ class LlamaService {
     return null;
   }
   
-  /// 根据模型名称/别名查找端口
+  /// Find the port by model name/alias
   int? getPortByModelName(String modelName) {
     return getInstanceByModelName(modelName)?.currentPort;
   }
 
-  /// 启动指定模型服务
+  /// Start the service of the given model
   /// 
-  /// [modelType] 模型类型
-  /// [modelPath] GGUF 模型文件路径
-  /// [modelId] 模型 ID
-  /// [binPath] llama-server 二进制文件路径（可选，自动检测）
-  /// [port] 服务端口（可选，自动分配）
-  /// [contextSize] 上下文长度，默认 4096
-  /// [gpuLayers] GPU 层数，0 表示纯 CPU
-  /// [mmprojPath] 多模态投影器文件路径（VLM 模型和多模态嵌入模型需要）
+  /// [modelType] model type
+  /// [modelPath] GGUF model file path
+  /// [modelId] model ID
+  /// [binPath] llama-server binary file path (optional, detected automatically)
+  /// [port] service port (optional, assigned automatically)
+  /// [contextSize] context length, default 4096
+  /// [gpuLayers] number of GPU layers, 0 means pure CPU
+  /// [mmprojPath] path of the multimodal projector file (needed by VLM models and multimodal embedding models)
   Future<LlamaStartResult> startServerForType({
     required ModelTask modelType,
     required String modelPath,
@@ -1005,7 +1005,7 @@ class LlamaService {
     int gpuLayers = 0,
     int threads = 0,
   }) async {
-    // 如果该模型已在运行，直接返回成功
+    // If the model is already running, return success directly
     final existing = _instances[modelId];
     if (existing != null && existing.isRunning) {
       return LlamaStartResult(
@@ -1014,13 +1014,13 @@ class LlamaService {
       );
     }
     
-    // 创建新的服务实例
+    // Create a new service instance
     final instance = LlamaServiceInstance(modelType);
     _instances[modelId] = instance;
     
-    // 转发实例状态到全局状态流
+    // Forward the instance status to the global status stream
     instance.statusStream.listen((status) {
-      // 将 modelId 附加到状态中
+      // Attach the modelId to the status
       _statusController.add(LlamaServerStatus(
         state: status.state,
         message: status.message,
@@ -1030,7 +1030,7 @@ class LlamaService {
       ));
     });
     
-    // 启动服务
+    // Start the service
     return instance.startServer(
       modelPath: modelPath,
       modelId: modelId,
@@ -1044,7 +1044,7 @@ class LlamaService {
     );
   }
   
-  /// 停止指定模型的服务
+  /// Stop the service of the given model
   Future<void> stopServerByModelId(String modelId) async {
     final instance = _instances[modelId];
     if (instance != null) {
@@ -1053,7 +1053,7 @@ class LlamaService {
     }
   }
   
-  /// 停止指定类型的所有服务
+  /// Stop all services of the given type
   Future<void> stopServerForType(ModelTask modelType) async {
     final toStop = _instances.entries
         .where((e) => e.value.modelType == modelType)
@@ -1064,7 +1064,7 @@ class LlamaService {
     }
   }
   
-  /// 停止所有服务
+  /// Stop all services
   Future<void> stopAllServers() async {
     final allModelIds = _instances.keys.toList();
     for (final modelId in allModelIds) {
@@ -1072,13 +1072,13 @@ class LlamaService {
     }
   }
   
-  /// 健康检查指定模型
+  /// Health check the given model
   Future<bool> healthCheckByModelId(String modelId) async {
     final instance = _instances[modelId];
     return instance?.healthCheck() ?? Future.value(false);
   }
   
-  /// 健康检查指定类型（第一个运行的实例）
+  /// Health check the given type (the first running instance)
   Future<bool> healthCheckForType(ModelTask modelType) async {
     final instances = getRunningInstancesByType(modelType);
     if (instances.isEmpty) return false;
@@ -1095,7 +1095,7 @@ class LlamaService {
   }
 }
 
-/// 服务启动结果
+/// Service start result
 class LlamaStartResult {
   final bool success;
   final String? error;
@@ -1110,7 +1110,7 @@ class LlamaStartResult {
   });
 }
 
-/// 启动参数快照，用于运行期崩溃后自愈重启
+/// Snapshot of the start parameters, used for self-healing restarts after a runtime crash
 class _StartParams {
   final String modelPath;
   final String modelId;
@@ -1135,7 +1135,7 @@ class _StartParams {
   });
 }
 
-/// 服务状态
+/// Service status
 enum LlamaServerState {
   stopped,
   starting,
@@ -1143,7 +1143,7 @@ enum LlamaServerState {
   error,
 }
 
-/// 服务状态信息
+/// Service status information
 class LlamaServerStatus {
   final LlamaServerState state;
   final String message;

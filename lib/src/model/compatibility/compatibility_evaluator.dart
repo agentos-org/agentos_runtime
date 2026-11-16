@@ -3,33 +3,33 @@ import 'memory_estimator.dart';
 import 'scorer.dart';
 import '../model_solution.dart';
 
-/// 兼容性评估引擎
-/// 协调各个评估模块，生成完整的推荐方案
+/// Compatibility evaluation engine
+/// Coordinates the evaluation modules and generates a complete recommendation
 class CompatibilityEvaluator {
-  /// 内存估算器
+  /// Memory estimator
   final MemoryEstimator memEstimator = MemoryEstimator();
 
-  /// 推荐评分器
+  /// Recommendation scorer
   final RecommendationScorer scorer = RecommendationScorer();
 
-  /// 默认上下文长度
+  /// Default context length
   final int defaultContextLen;
 
   CompatibilityEvaluator({
     this.defaultContextLen = 4096,
   });
 
-  /// 评估单个模型方案
+  /// Evaluate a single model solution
   /// 
-  /// 参数:
-  ///   paramsB: 模型参数量（B）
-  ///   quantization: 量化方案
-  ///   capability: 系统能力
-  ///   repoId: 模型标识
-  ///   downloadUrl: 下载地址（可选）
-  ///   fileSizeBytes: 文件大小（可选）
+  /// Parameters:
+  ///   paramsB: number of model parameters (B)
+  ///   quantization: quantization scheme
+  ///   capability: system capability
+  ///   repoId: model identifier
+  ///   downloadUrl: download address (optional)
+  ///   fileSizeBytes: file size (optional)
   /// 
-  /// 返回: ModelSolution 方案
+  /// Returns: a ModelSolution
   ModelSolution evaluateModel({
     required double paramsB,
     required String quantization,
@@ -38,14 +38,14 @@ class CompatibilityEvaluator {
     String? downloadUrl,
     int? fileSizeBytes,
   }) {
-    // 1. 估算内存占用
+    // 1. estimate the memory usage
     final estimatedRAM = MemoryEstimator.estimate(
       paramsB: paramsB,
       quantization: quantization,
       contextLen: defaultContextLen,
     );
 
-    // 2. 创建方案
+    // 2. create the solution
     final solution = ModelSolution(
       repoId: repoId,
       paramsB: paramsB,
@@ -56,22 +56,22 @@ class CompatibilityEvaluator {
       fileSizeBytes: fileSizeBytes,
     );
 
-    // 3. 评分
+    // 3. score it
     solution.score = scorer.score(solution, capability);
 
-    // 4. 生成标签
+    // 4. generate the label
     solution.label = scorer.getLabel(solution, capability);
 
     return solution;
   }
 
-  /// 筛选推荐方案（仅保留推荐和可运行的）
+  /// Filter the recommended solutions (keep only the recommended and runnable ones)
   /// 
-  /// 参数:
-  ///   solutions: 方案列表
-  ///   includeRunnable: 是否包含"可运行"标签
+  /// Parameters:
+  ///   solutions: list of solutions
+  ///   includeRunnable: whether to include the "runnable" label
   /// 
-  /// 返回: 筛选后的方案列表
+  /// Returns: the filtered list of solutions
   List<ModelSolution> filterRecommended(
     List<ModelSolution> solutions, {
     bool includeRunnable = true,
@@ -83,12 +83,12 @@ class CompatibilityEvaluator {
     }).toList();
   }
 
-  /// 按 repoId 分组方案
+  /// Group the solutions by repoId
   /// 
-  /// 参数:
-  ///   solutions: 方案列表
+  /// Parameters:
+  ///   solutions: list of solutions
   /// 
-  /// 返回: Map<repoId, List<ModelSolution>>
+  /// Returns: Map<repoId, List<ModelSolution>>
   Map<String, List<ModelSolution>> groupByRepo(List<ModelSolution> solutions) {
     final grouped = <String, List<ModelSolution>>{};
     
@@ -96,7 +96,7 @@ class CompatibilityEvaluator {
       grouped.putIfAbsent(solution.repoId, () => []).add(solution);
     }
     
-    // 每组内按评分排序
+    // Sort by score within each group
     for (final list in grouped.values) {
       list.sort((a, b) => (b.score ?? 0).compareTo(a.score ?? 0));
     }
@@ -104,17 +104,17 @@ class CompatibilityEvaluator {
     return grouped;
   }
 
-  /// 获取每个模型的最佳方案
+  /// Get the best solution of each model
   /// 
-  /// 参数:
-  ///   solutions: 方案列表
+  /// Parameters:
+  ///   solutions: list of solutions
   /// 
-  /// 返回: 每个模型的最高评分方案列表
+  /// Returns: the list of the highest-scoring solution of each model
   List<ModelSolution> getBestPerRepo(List<ModelSolution> solutions) {
     final grouped = groupByRepo(solutions);
     return grouped.values
         .where((list) => list.isNotEmpty)
-        .map((list) => list.first) // 每组第一个（已按评分排序）
+        .map((list) => list.first) // The first of each group (already sorted by score)
         .toList()
       ..sort((a, b) => (b.score ?? 0).compareTo(a.score ?? 0));
   }

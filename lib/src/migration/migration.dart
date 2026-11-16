@@ -1,16 +1,16 @@
-/// 版本迁移基类
+/// Version migration base class
 ///
-/// 每个版本迁移继承此类，实现 [migrate] 方法执行具体的数据迁移操作。
-/// [version] 表示迁移完成后的目标版本号。
+/// Each version migration extends this class and implements the [migrate] method to perform the actual data migration.
+/// [version] is the target version after the migration completes.
 ///
-/// 示例:
+/// Example:
 /// ```dart
 /// class Migration_0_3_7 extends Migration {
 ///   @override
 ///   String get version => '0.3.7';
 ///
 ///   @override
-///   String get description => '清理旧版缓存目录';
+///   String get description => 'Clean up the legacy cache directory';
 ///
 ///   @override
 ///   Future<void> migrate(String appSupportPath) async {
@@ -22,32 +22,32 @@
 /// }
 /// ```
 abstract class Migration implements Comparable<Migration> {
-  /// 迁移目标版本号（语义化版本，如 '0.3.7'）
+  /// Target version of the migration (semantic version, such as '0.3.7')
   String get version;
 
-  /// 迁移描述（仅写入日志，不需要国际化）
+  /// Migration description (only written to logs, no internationalization needed)
   String get description;
 
-  /// 是否需要在 [migrate] 前完成 Hive 初始化
+  /// Whether Hive must be initialized before [migrate]
   ///
-  /// 换根类迁移（如 0.5.3）应返回 `false`，以便在打开 Hive 之前搬迁 `hive_storage`。
+  /// Root-switch migrations (such as 0.5.3) should return `false`, so `hive_storage` can be moved before Hive is opened.
   bool get requiresHive => true;
 
-  /// 执行迁移
+  /// Perform the migration
   ///
-  /// [appSupportPath] 为规范数据根（desktop: `com.litevar.agentos`），
-  /// 迁移逻辑应基于此路径操作文件和数据。
+  /// [appSupportPath] is the canonical data root (desktop: `com.litevar.agentos`),
+  /// and the migration logic should operate on files and data based on this path.
   Future<void> migrate(String appSupportPath);
 
-  /// Hive 就绪后的补充迁移（默认空操作）
+  /// Supplementary migration after Hive is ready (no-op by default)
   ///
-  /// 用于换根后重写 Box 内绝对路径等必须在 Hive 打开后执行的步骤。
+  /// Used for steps that must run after Hive is opened, such as rewriting absolute paths inside a Box after a root switch.
   Future<void> migrateAfterHive(String appSupportPath) async {}
 
   @override
   int compareTo(Migration other) => compareVersions(version, other.version);
 
-  /// 语义化版本比较
+  /// Semantic version comparison
   static int compareVersions(String a, String b) {
     final partsA = a.split('.').map(int.parse).toList();
     final partsB = b.split('.').map(int.parse).toList();

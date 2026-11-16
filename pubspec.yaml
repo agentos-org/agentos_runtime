@@ -7,13 +7,13 @@ environment:
   sdk: ^3.13.0
 
 dependencies:
-  # AgentOS 体系
+  # AgentOS ecosystem
   agentos_api:
     path: ../agentos-api
   agentos_kernel: ^0.2.1
   liteagent_sdk_dart: ^0.4.1
 
-  # 基础设施
+  # Infrastructure
   shelf: ^1.4.2
   http: ^1.2.0
   path: ^1.9.0

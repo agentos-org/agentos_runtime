@@ -11,10 +11,10 @@ import '../../host/runtime_host.dart';
 import '../../i18n/runtime_i18n.dart';
 import '../../logging/app_logger.dart';
 
-/// Embedding 服务状态
+/// Embedding service status
 enum EmbeddingServiceState { stopped, starting, running, error }
 
-/// Embedding 状态信息
+/// Embedding status information
 class EmbeddingServiceStatus {
   final EmbeddingServiceState state;
   final String message;
@@ -33,7 +33,7 @@ class EmbeddingServiceStatus {
   });
 }
 
-/// Embedding 启动结果
+/// Embedding start result
 class EmbeddingServiceStartResult {
   final bool success;
   final String? error;
@@ -48,11 +48,11 @@ class EmbeddingServiceStartResult {
   });
 }
 
-/// Embedding 服务管理器
+/// Embedding service manager
 ///
-/// 统一管理 Chroma 和 lite_embeddings_server 两个进程
-/// - Chroma: 向量数据库服务 (端口 8000)
-/// - lite_embeddings_server: Embedding API 服务 (端口 9537)
+/// Uniformly manages the two processes Chroma and lite_embeddings_server
+/// - Chroma: vector database service (port 8000)
+/// - lite_embeddings_server: Embedding API service (port 9537)
 class EmbeddingService {
   static EmbeddingService? _instance;
   static EmbeddingService get instance => _instance ??= EmbeddingService._();
@@ -73,31 +73,31 @@ class EmbeddingService {
   final _statusController =
       StreamController<EmbeddingServiceStatus>.broadcast();
 
-  /// 服务状态流
+  /// Service status stream
   Stream<EmbeddingServiceStatus> get statusStream => _statusController.stream;
 
-  /// 当前是否运行中
+  /// Whether it is currently running
   bool get isRunning => _isRunning;
 
-  /// 当前是否正在启动中
+  /// Whether it is currently starting
   bool get isStarting => _isStarting;
 
-  /// Embedding 服务端口
+  /// Embedding service port
   int get embeddingPort => _embeddingPort;
 
-  /// Chroma 服务端口
+  /// Chroma service port
   int get chromaPort => _chromaPort;
 
-  /// Embedding 子进程 PID（未运行时为 null），供监控/资源采样使用
+  /// PID of the Embedding child process (null when not running), used for monitoring/resource sampling
   int? get embeddingPid => _embeddingProcess?.pid;
 
-  /// Chroma 子进程 PID（未运行时为 null），供监控/资源采样使用
+  /// PID of the Chroma child process (null when not running), used for monitoring/resource sampling
   int? get chromaPid => _chromaProcess?.pid;
 
-  /// Embedding API 基础地址
+  /// Embedding API base address
   String get apiBaseUrl => 'http://127.0.0.1:$_embeddingPort';
 
-  /// Chroma API 基础地址
+  /// Chroma API base address
   String get chromaBaseUrl => 'http://127.0.0.1:$_chromaPort';
 
   void _emitStatus(EmbeddingServiceStatus status) {
@@ -115,7 +115,7 @@ class EmbeddingService {
     _statusController.add(status);
   }
 
-  /// 启动 Embedding 服务
+  /// Start the Embedding service
   Future<EmbeddingServiceStartResult> startService() async {
     if (_isStarting) {
       return EmbeddingServiceStartResult(
@@ -193,7 +193,7 @@ class EmbeddingService {
         }
       }
 
-      // 1. 启动 Chroma
+      // 1. start Chroma
       final dataDir = await _getDataDirectory();
       final chromaDbPath = path.join(dataDir, 'chroma');
       _logger.info('Chroma 数据库路径: $chromaDbPath');
@@ -228,7 +228,7 @@ class EmbeddingService {
         }
       });
 
-      // 等待 Chroma 就绪
+      // Wait for Chroma to be ready
       _emitStatus(
         EmbeddingServiceStatus(
           state: EmbeddingServiceState.starting,
@@ -258,7 +258,7 @@ class EmbeddingService {
         );
       }
 
-      // 2. 启动 Embedding Server
+      // 2. start the Embedding Server
       _emitStatus(
         EmbeddingServiceStatus(
           state: EmbeddingServiceState.starting,
@@ -357,7 +357,7 @@ class EmbeddingService {
     }
   }
 
-  /// 处理 Chroma 异常退出
+  /// Handle an abnormal Chroma exit
   void _handleChromaExit(int code) {
     _isRunning = false;
     _emitStatus(
@@ -369,7 +369,7 @@ class EmbeddingService {
     _embeddingProcess?.kill(ProcessSignal.sigterm);
   }
 
-  /// 处理 Embedding Server 异常退出
+  /// Handle an abnormal Embedding Server exit
   void _handleEmbeddingExit(int code) {
     _isRunning = false;
     _emitStatus(
@@ -380,9 +380,9 @@ class EmbeddingService {
     );
   }
 
-  /// 停止服务
+  /// Stop the service
   Future<void> stopService() async {
-    // 1. 先停止 Embedding Server
+    // 1. stop the Embedding Server first
     if (_embeddingProcess != null) {
       _embeddingProcess!.kill(ProcessSignal.sigterm);
       try {
@@ -393,7 +393,7 @@ class EmbeddingService {
       _embeddingProcess = null;
     }
 
-    // 2. 再停止 Chroma
+    // 2. then stop Chroma
     if (_chromaProcess != null) {
       _chromaProcess!.kill(ProcessSignal.sigterm);
       try {
@@ -404,7 +404,7 @@ class EmbeddingService {
       _chromaProcess = null;
     }
 
-    // 3. 清理所有占用端口的进程
+    // 3. clean up all processes occupying the ports
     await _killProcessUsingPort(_embeddingPort);
     await _killProcessUsingPort(_chromaPort);
 
@@ -418,7 +418,7 @@ class EmbeddingService {
     );
   }
 
-  /// 健康检查
+  /// Health check
   Future<bool> healthCheck() async {
     if (!_isRunning) return false;
 
@@ -433,7 +433,7 @@ class EmbeddingService {
     }
   }
 
-  /// 获取数据存储目录
+  /// Get the data storage directory
   Future<String> _getDataDirectory() async {
     final homeDir =
         Platform.environment['HOME'] ??
@@ -449,7 +449,7 @@ class EmbeddingService {
     return dataDir;
   }
 
-  /// 确保文件具有执行权限
+  /// Make sure the file has execute permission
   Future<void> _ensureExecutable(String filePath) async {
     final stat = FileStat.statSync(filePath);
     final mode = stat.mode;
@@ -458,7 +458,7 @@ class EmbeddingService {
     }
   }
 
-  /// 检查端口是否可用
+  /// Check whether the port is available
   Future<bool> _isPortAvailable(int port) async {
     try {
       final socket = await ServerSocket.bind('127.0.0.1', port);
@@ -469,7 +469,7 @@ class EmbeddingService {
     }
   }
 
-  /// 终止占用指定端口的进程
+  /// Kill the process occupying the given port
   Future<void> _killProcessUsingPort(int port) async {
     try {
       _logger.fine('检查端口 $port 是否被占用...');
@@ -532,7 +532,7 @@ class EmbeddingService {
     }
   }
 
-  /// 查找占用指定端口的进程信息
+  /// Find information about the process occupying the given port
   Future<(int, String)?> _findProcessOnPort(int port) async {
     try {
       if (Platform.isMacOS || Platform.isLinux) {
@@ -588,8 +588,8 @@ class EmbeddingService {
     return null;
   }
 
-  /// 查找二进制文件路径
-  /// 返回 (chromaBinaryPath, embeddingBinaryPath)
+  /// Find the binary path
+  /// Returns (chromaBinaryPath, embeddingBinaryPath)
   Future<(String, String)?> _findBinaryPaths() async {
     final platformInfo = _detectPlatform();
     if (platformInfo == null) {
@@ -603,7 +603,7 @@ class EmbeddingService {
     final possiblePaths = <String>[];
 
     final executableDir = path.dirname(Platform.resolvedExecutable);
-    // 宿主注入的查找根目录（嵌入式部署等，优先级最高）
+    // Lookup root directory injected by the host (embedded deployment, etc.; highest priority)
     if (RuntimeEnv.isBound) {
       for (final root in RuntimeEnv.binSearchPaths) {
         possiblePaths.add(path.join(root, 'bin', binDir, platformInfo));
@@ -650,7 +650,7 @@ class EmbeddingService {
     return null;
   }
 
-  /// 检测当前平台
+  /// Detect the current platform
   String? _detectPlatform() {
     String os;
     String arch;
@@ -681,7 +681,7 @@ class EmbeddingService {
     return '$os-$arch';
   }
 
-  /// 查找开发环境二进制路径
+  /// Find the development environment binary path
   String? _findDevBinaryPath(String binDir, String platformInfo) {
     final executableDir = path.dirname(Platform.resolvedExecutable);
 
@@ -739,7 +739,7 @@ class EmbeddingService {
     return null;
   }
 
-  /// 查找项目根目录
+  /// Find the project root directory
   String? _findProjectRoot(String startDir) {
     var current = Directory(startDir);
 
@@ -759,7 +759,7 @@ class EmbeddingService {
     return null;
   }
 
-  /// 等待服务就绪
+  /// Wait for the service to be ready
   Future<bool> _waitForServiceReady(
     String baseUrl,
     String healthPath, {
@@ -793,9 +793,9 @@ class EmbeddingService {
   }
 
   void _routeProcessLog(String data, {required bool isError}) {
-    // 逐行路由子进程输出：正常输出记为 FINE、错误输出记为 WARNING，
-    // 供活动监视器按级别筛选（此前非调试构建会直接丢弃正常输出，
-    // 导致 liteagent / opentool / 嵌入 等分类收不到应有日志）。
+    // Route child process output line by line: normal output is logged as FINE and error output as WARNING,
+    // so the activity monitor can filter by level (previously non-debug builds dropped normal output directly,
+    // so categories such as liteagent / opentool / embedding did not receive the logs they should).
     for (final line in data.split('\n')) {
       final trimmed = line.trim();
       if (trimmed.isEmpty) continue;

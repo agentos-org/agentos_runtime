@@ -1,26 +1,26 @@
-/// 第三方应用目录抽象
+/// Third-party app catalog abstraction
 ///
-/// runtime 只认本接口：
-/// - desktop 注入聚合 BundledAppService + InstalledAppService 的实现；
-/// - embedding 使用 [EmptyAppCatalog]，天然排除内置/外置第三方应用。
+/// The runtime only knows this interface:
+/// - desktop injects an implementation that aggregates BundledAppService + InstalledAppService;
+/// - embedding uses [EmptyAppCatalog], which naturally excludes built-in/external third-party apps.
 library;
 
 import 'dart:async';
 
 import 'package:agentos_api/agentos_api.dart' show AppInfo;
 
-/// 应用目录提供方
+/// App catalog provider
 abstract class AppCatalogProvider {
   const AppCatalogProvider();
 
-  /// 获取应用信息列表（供 ServiceLocator / kernel app preset 使用）
+  /// Get the list of app information (for ServiceLocator / the kernel app preset)
   Future<List<AppInfo>> getAppInfoList();
 
-  /// 应用列表变更通知（GatewayHost 订阅以同步 preset 到 kernel）
+  /// App list change notification (GatewayHost subscribes to sync the preset to the kernel)
   Stream<void> get changes;
 }
 
-/// 空实现：无任何第三方应用（嵌入式默认）
+/// Empty implementation: no third-party apps at all (embedded default)
 class EmptyAppCatalog extends AppCatalogProvider {
   const EmptyAppCatalog();
 

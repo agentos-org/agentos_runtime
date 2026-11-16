@@ -15,10 +15,10 @@ import '../model/model_store.dart';
 import '../supervisor/services/harness_server_service.dart';
 import 'kernel_service_sync_coordinator.dart';
 
-/// Gateway 服务器状态
+/// Gateway server state
 enum GatewayServerState { stopped, starting, running, error }
 
-/// Gateway 服务器状态信息
+/// Gateway server state information
 class GatewayServerStatus {
   final GatewayServerState state;
   final String message;
@@ -31,16 +31,16 @@ class GatewayServerStatus {
   });
 }
 
-/// Gateway 启动失败原因
+/// Reason why the Gateway failed to start
 enum GatewayStartFailureKind {
-  /// 端口被其他程序占用且无法释放
+  /// The port is occupied by another program and cannot be released
   portInUse,
 
-  /// 核心服务初始化错误（如 SQLite 原生库加载失败、数据目录不可写等）
+  /// Core service initialization error (e.g. the SQLite native library failed to load, the data directory is not writable, etc.)
   coreInitError,
 }
 
-/// Gateway 启动失败详情
+/// Details of the Gateway startup failure
 class GatewayStartFailure {
   final GatewayStartFailureKind kind;
   final Object? error;
@@ -53,16 +53,16 @@ class GatewayStartFailure {
       '${error != null ? ", $error" : ""})';
 }
 
-/// AgentOS API Gateway 宿主
+/// AgentOS API Gateway host
 ///
-/// 原 agentos_desktop 的 AgentOSGatewayService 下沉实现：
-/// - 统一的 HTTP 服务器管理（in-process shelf server）
-/// - KernelBootstrap 引导与运行时配置
-/// - 服务状态 / 应用列表 / 远端模型变更向 kernel 的同步
+/// Implementation moved down from AgentOSGatewayService of the former agentos_desktop:
+/// - unified HTTP server management (in-process shelf server)
+/// - KernelBootstrap bootstrapping and runtime configuration
+/// - syncing service status / app list / remote model changes to the kernel
 ///
-/// 与桌面版差异：
-/// - 应用列表来自 [AppCatalogProvider]（不再直接依赖 Bundled/Installed services）
-/// - 端口占用不再弹 UI，对外只返回 false，由宿主决定提示方式
+/// Differences from the desktop version:
+/// - the app list comes from [AppCatalogProvider] (no longer directly depends on the Bundled/Installed services)
+/// - a port conflict no longer pops up UI; it only returns false outward and the host decides how to notify
 class GatewayHost {
   static final Logger _logger = AppLogger.gateway;
 
@@ -70,10 +70,10 @@ class GatewayHost {
 
   static GatewayHost? _instance;
 
-  /// 获取单例实例
+  /// Get the singleton instance
   static GatewayHost get instance => _instance ??= GatewayHost._();
 
-  /// HTTP 服务器
+  /// HTTP server
   HttpServer? _server;
 
   /// AuthKit service reference (available after start)
@@ -89,61 +89,61 @@ class GatewayHost {
   /// `notification.activated`) to Apps. Available after the gateway started.
   AppKitService? _appKitService;
 
-  /// 服务定位器
+  /// Service locator
   late final RuntimeServiceLocator _serviceLocator;
   late final Future<KernelBootstrapResult> _bootstrapFuture;
 
-  /// 内核引导结果（start() 后可用）
+  /// Kernel bootstrap result (available after start())
   KernelBootstrapResult? _bootstrapResult;
 
-  /// 当前端口
+  /// Current port
   int _port = ApiConfig.defaultPort;
 
-  /// 监听地址（默认全网卡，宿主可在 initialize 时改为 loopback）
+  /// Listening address (all interfaces by default; the host may switch to loopback during initialize)
   InternetAddress _bindAddress = InternetAddress.anyIPv4;
 
   bool _isInitialized = false;
   bool _isRunning = false;
 
-  /// 最近一次 start() 失败的原因（start() 返回 false 后可读）
+  /// Reason of the most recent start() failure (readable after start() returns false)
   GatewayStartFailure? lastStartFailure;
 
   final _statusController = StreamController<GatewayServerStatus>.broadcast();
 
-  /// App 列表变更订阅
+  /// App list change subscription
   StreamSubscription? _appCatalogSub;
 
-  /// 远端模型变更订阅
+  /// Remote model change subscription
   StreamSubscription? _remoteModelsSub;
 
-  /// 统一服务状态变更订阅
+  /// Unified service status change subscription
   StreamSubscription? _serviceStatusSub;
 
-  /// Kernel 服务配置同步协调器（Gateway 每次 start 创建，stop 时关闭）
+  /// Coordinator that syncs the Kernel service configuration (created on each Gateway start, closed on stop)
   KernelServiceSyncCoordinator? _kernelServiceSyncCoordinator;
 
-  /// 是否已初始化
+  /// Whether it has been initialized
   bool get isInitialized => _isInitialized;
 
-  /// 是否正在运行
+  /// Whether it is running
   bool get isRunning => _isRunning;
 
-  /// 当前端口
+  /// Current port
   int get currentPort => _port;
 
-  /// API 基础地址
+  /// API base address
   String get baseUrl => ApiConfig.getBaseUrl(_port);
 
-  /// 服务状态流
+  /// Service status stream
   Stream<GatewayServerStatus> get statusStream => _statusController.stream;
 
   /// AuthKit session service (available after start)
   AuthKitService? get authKitService => _authKitService;
 
-  /// AuthKit 授权投递桥（Gateway 启动后可用）。
+  /// AuthKit authorization delivery bridge (available after the Gateway starts).
   ///
-  /// 宿主需在 UI 就绪后调用 [AuthKitBridge.registerHandler]，
-  /// 否则 SDK 投递会得到 `desktop_not_ready`。
+  /// The host must call [AuthKitBridge.registerHandler] once the UI is ready,
+  /// otherwise SDK deliveries get `desktop_not_ready`.
   AuthKitBridge? get authKitBridge => _authKitBridge;
 
   NotifyKitService? get notifyKitService => _notifyKitService;
@@ -172,13 +172,13 @@ class GatewayHost {
   HarnessKitClient? unregisterHarnessKitClient(String bundleId) =>
       _harnessKitClientRegistry.unregister(bundleId);
 
-  /// Kernel 数据存储根目录（绝对路径）
+  /// Kernel data storage root (absolute path)
   String? _dataPath;
 
-  /// 应用目录提供方
+  /// App catalog provider
   AppCatalogProvider _appCatalog = const EmptyAppCatalog();
 
-  /// 是否启动并挂载宿主唯一的 HarnessKit sidecar。
+  /// Whether to start and mount the host's single HarnessKit sidecar.
   bool _enableHarness = false;
   int _harnessPort = ApiConfig.defaultHarnessPort;
   String? _harnessAgentosToken;
@@ -186,16 +186,16 @@ class GatewayHost {
   final HarnessKitClientRegistry _harnessKitClientRegistry =
       HarnessKitClientRegistry();
 
-  /// 初始化网关服务
+  /// Initialize the gateway service
   ///
-  /// 配置服务定位器和端口，但不启动服务器。
-  /// [dataPath] 用于指定 Kernel Hive/SQLite 的绝对存储目录，
-  /// 避免 Release 模式下因 CWD 不可写导致 Gateway 启动失败。
-  /// [appCatalog] 应用目录提供方（desktop 注入第三方应用，embedding 留空）。
-  /// [exposeLan] 是否对局域网开放（false 时仅监听 127.0.0.1）。
-  /// [enableHarness] 是否启动并挂载内置 HarnessKit runtime。
-  /// [harnessPort] 内置 HarnessKit sidecar 的 loopback 端口。
-  /// 声明 HarnessKit 的安装型 App 只注册调用身份，并复用同一个 sidecar。
+  /// Configures the service locator and port, but does not start the server.
+  /// [dataPath] specifies the absolute storage directory of Kernel Hive/SQLite,
+  /// avoiding Gateway startup failures in Release mode caused by a non-writable CWD.
+  /// [appCatalog] app catalog provider (desktop injects third-party apps, embedding leaves it empty).
+  /// [exposeLan] whether to open to the LAN (when false it only listens on 127.0.0.1).
+  /// [enableHarness] whether to start and mount the built-in HarnessKit runtime.
+  /// [harnessPort] loopback port of the built-in HarnessKit sidecar.
+  /// Installed apps that declare HarnessKit only register a caller identity and reuse the same sidecar.
   void initialize({
     int? port,
     String? dataPath,
@@ -237,7 +237,7 @@ class GatewayHost {
     _logger.info('网关服务初始化完成 (dataPath: ${_dataPath ?? "default"})');
   }
 
-  /// 构造 Kernel 运行时配置，使用绝对路径
+  /// Build the Kernel runtime configuration, using absolute paths
   KernelRuntimeConfig _buildRuntimeConfig() {
     final basePath = _dataPath;
     if (basePath == null) {
@@ -252,7 +252,7 @@ class GatewayHost {
     );
   }
 
-  /// 启动网关服务器
+  /// Start the gateway server
   Future<bool> start() async {
     _ensureInitialized();
 
@@ -270,11 +270,11 @@ class GatewayHost {
     );
 
     try {
-      // 启动前先清理端口占用（处理旧实例隐藏在后台的情况）
+      // Free occupied ports before starting (handles an old instance hiding in the background)
       await _killProcessUsingPort(_port);
       await Future.delayed(const Duration(milliseconds: 300));
 
-      // 检查端口是否可用（含二次重试）
+      // Check whether the port is available (with a second retry)
       final portAvailable = await _checkPortAvailable(_port);
       if (!portAvailable) {
         lastStartFailure = const GatewayStartFailure(
@@ -301,7 +301,7 @@ class GatewayHost {
             ))
           : null;
 
-      // 创建请求处理器
+      // Create the request handler
       final handler = createGatewayHandler(
         serviceLocator: _serviceLocator,
         kernelFuture: kernelFuture,
@@ -329,7 +329,7 @@ class GatewayHost {
         },
       );
 
-      // 启动服务器
+      // Start the server
       _server = await shelf_io.serve(handler, _bindAddress, _port);
 
       _isRunning = true;
@@ -346,14 +346,14 @@ class GatewayHost {
         return syncServicesToKernelAndWait(source: source);
       };
 
-      // 订阅 app 列表变更，实时更新 kernel
+      // Subscribe to app list changes and update the kernel in real time
       _subscribeAppChanges(bootstrapResult);
       _logger.info('Gateway start: app change subscriptions installed');
 
-      // 订阅远端模型变更（ModelStore），同步模型配置到 kernel
+      // Subscribe to remote model changes (ModelStore) and sync the model configuration to the kernel
       _subscribeRemoteModelChanges();
 
-      // 订阅外部服务状态变更，动态同步配置到 kernel
+      // Subscribe to external service status changes and sync the configuration to the kernel dynamically
       _subscribeServiceStatusChanges(bootstrapResult);
       _logger.info('Gateway start: service status subscription installed');
 
@@ -379,9 +379,9 @@ class GatewayHost {
       _logger.info('API Gateway 已启动，端口: $_port');
       return true;
     } catch (e) {
-      // 端口检测已通过，此处异常属于核心服务初始化失败
-      // （如 SQLite 原生库加载失败、数据目录不可写、shelf 绑定异常等），
-      // 不应被上层误报为"端口被占用"。
+      // The port check has passed, so an exception here is a core service initialization failure
+      // (such as the SQLite native library failing to load, a non-writable data directory, a shelf binding error, etc.),
+      // and must not be misreported by upper layers as "port occupied".
       lastStartFailure = GatewayStartFailure(
         GatewayStartFailureKind.coreInitError,
         e,
@@ -397,7 +397,7 @@ class GatewayHost {
     }
   }
 
-  /// 停止网关服务器
+  /// Stop the gateway server
   Future<void> stop() async {
     ModelStore.instance.kernelServicesSync = null;
     final coordinator = _kernelServiceSyncCoordinator;
@@ -419,7 +419,7 @@ class GatewayHost {
     _managedHarnessKitClient?.close(force: true);
     _managedHarnessKitClient = null;
 
-    // Gateway 每次 start 会新建 bridge，宿主需在重启后重新注册处理器
+    // The Gateway creates a new bridge on every start, so the host must re-register its handler after a restart
     _authKitBridge?.unregisterHandler();
     _authKitBridge = null;
     _harnessAgentosToken = null;
@@ -437,16 +437,16 @@ class GatewayHost {
     _logger.info('API Gateway 已停止');
   }
 
-  /// 获取服务定位器
+  /// Get the service locator
   RuntimeServiceLocator get serviceLocator {
     _ensureInitialized();
     return _serviceLocator;
   }
 
-  /// 获取 KernelService（Gateway 启动后可用）
+  /// Get the KernelService (available after the Gateway starts)
   KernelService? get kernelService => _bootstrapResult?.kernelService;
 
-  /// 获取共享 LiteAgentSDK 实例（Gateway 启动后可用）
+  /// Get the shared LiteAgentSDK instance (available after the Gateway starts)
   LiteAgentSDK? get liteAgentSdk => _bootstrapResult?.liteAgentSdk;
 
   void _ensureInitialized() {
@@ -455,7 +455,7 @@ class GatewayHost {
     }
   }
 
-  /// 检查端口是否可用（含二次重试）
+  /// Check whether the port is available (with a second retry)
   Future<bool> _checkPortAvailable(int port) async {
     if (await _isPortAvailable(port)) {
       return true;
@@ -468,7 +468,7 @@ class GatewayHost {
     return await _isPortAvailable(port);
   }
 
-  /// 检查端口是否可用
+  /// Check whether the port is available
   Future<bool> _isPortAvailable(int port) async {
     try {
       final socket = await ServerSocket.bind('0.0.0.0', port);
@@ -479,7 +479,7 @@ class GatewayHost {
     }
   }
 
-  /// 终止占用指定端口的进程
+  /// Kill the process occupying the given port
   Future<void> _killProcessUsingPort(int port) async {
     try {
       if (Platform.isMacOS || Platform.isLinux) {
@@ -531,10 +531,10 @@ class GatewayHost {
     }
   }
 
-  /// 订阅 AppCatalogProvider 的变更 Stream
+  /// Subscribe to the change Stream of AppCatalogProvider
   ///
-  /// 当 app 列表发生变化时，将最新 app 元数据以 preset 形式推送到
-  /// LiteAgent / kernel。
+  /// When the app list changes, push the latest app metadata as a preset to
+  /// LiteAgent / the kernel.
   void _subscribeAppChanges(KernelBootstrapResult bootstrapResult) {
     final kernelService = bootstrapResult.kernelService;
     if (kernelService == null) return;
@@ -550,17 +550,17 @@ class GatewayHost {
     });
   }
 
-  /// 订阅 ModelStore 远端模型变更
+  /// Subscribe to remote model changes of ModelStore
   void _subscribeRemoteModelChanges() {
     _remoteModelsSub = ModelStore.instance.remoteModelsChanged.listen((_) {
       unawaited(syncServicesToKernelAndWait(source: '远端模型'));
     });
   }
 
-  /// 订阅外部服务状态变更，动态同步配置到 kernel
+  /// Subscribe to external service status changes and sync the configuration to the kernel dynamically
   ///
-  /// 通过 ServiceLocator 的统一 serviceStatusStream 监听所有服务状态变化，
-  /// 当服务启动或停止时将最新配置推送到 kernel。
+  /// Listen to all service state changes through the unified serviceStatusStream of ServiceLocator,
+  /// and push the latest configuration to the kernel when a service starts or stops.
   void _subscribeServiceStatusChanges(KernelBootstrapResult bootstrapResult) {
     _logger.info(
       'Gateway installing service status subscription: '
@@ -580,10 +580,10 @@ class GatewayHost {
     });
   }
 
-  /// 请求将当前所有服务配置同步到 Kernel，并等待合并队列排空。
+  /// Request syncing all current service configurations to the Kernel, and wait for the coalescing queue to drain.
   ///
-  /// 同步过程中到达的新状态会触发额外一轮同步；因此 Future 完成时，
-  /// Kernel 已读取这一批事件对应的最新 ServiceLocator 状态。
+  /// New states arriving during synchronization trigger an extra round; therefore when the Future completes,
+  /// the Kernel has read the latest ServiceLocator state corresponding to this batch of events.
   Future<void> syncServicesToKernelAndWait({String source = '显式请求'}) {
     final result = _bootstrapResult;
     final coordinator = _kernelServiceSyncCoordinator;
@@ -594,9 +594,9 @@ class GatewayHost {
     return coordinator.requestSync(source);
   }
 
-  /// 远端模型变更时调用，将最新模型列表同步到 Kernel
+  /// Called on remote model changes to sync the latest model list to the Kernel
   ///
-  /// 保留该入口供宿主显式触发（ModelStore 事件流之外的兜底）。
+  /// This entry is kept for the host to trigger explicitly (a fallback beyond the ModelStore event stream).
   Future<void> notifyRemoteModelsChanged() {
     return syncServicesToKernelAndWait(source: '远端模型');
   }
@@ -610,7 +610,7 @@ class GatewayHost {
 
     final apps = await _appCatalog.getAppInfoList();
 
-    // 临时注释，等待App转发消息开放后再重新开放
+    // Temporarily commented out; to be re-enabled once app message forwarding is opened
     final List<PresetOpenSpec> presets =
         []; // apps.map(_buildAppPresetOpenSpec).toList(growable: false);
     await kernelService.setPresetOpenSpecList(presets);
@@ -632,7 +632,7 @@ class GatewayHost {
     );
   }
 
-  /// 取消 app 列表变更订阅
+  /// Cancel the app list change subscription
   Future<void> _cancelAppSubscriptions() async {
     final appCatalogSub = _appCatalogSub;
     final remoteModelsSub = _remoteModelsSub;
@@ -644,14 +644,14 @@ class GatewayHost {
     ]);
   }
 
-  /// 取消服务状态变更订阅
+  /// Cancel the service state change subscription
   Future<void> _cancelServiceSubscriptions() async {
     final serviceStatusSub = _serviceStatusSub;
     _serviceStatusSub = null;
     await serviceStatusSub?.cancel();
   }
 
-  /// 释放资源
+  /// Release resources
   Future<void> dispose() async {
     await stop();
     await _statusController.close();

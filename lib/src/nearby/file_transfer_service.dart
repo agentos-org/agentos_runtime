@@ -10,27 +10,27 @@ import 'peer_discovery_service.dart';
 import 'tls_certificate_manager.dart';
 import 'transfer_http_server.dart';
 
-/// 上传被取消时抛出的内部异常
+/// Internal exception thrown when an upload is cancelled
 class _TransferCancelledException implements Exception {
   @override
   String toString() => 'Transfer cancelled';
 }
 
-/// 发送会话的元信息，用于在取消时定位接收方。
+/// Metadata of a send session, used to locate the receiver on cancellation.
 class _SendSessionMeta {
   final String peerHost;
   final int peerPort;
   String? remoteSessionId;
 
-  /// 对端可能使用的来源地址（连接目标地址 + 实际连接到的远端地址）。
-  /// 用于校验"对端取消"通知确实来自本次传输的接收方。
+  /// Source addresses the peer may use (the connection target address + the remote address actually connected to).
+  /// Used to verify that a "peer cancelled" notification really comes from the receiver of this transfer.
   final Set<String> peerAddresses;
 
   _SendSessionMeta({required this.peerHost, required this.peerPort})
       : peerAddresses = {peerHost};
 }
 
-/// 接收会话的元信息，用于接收方主动取消时通知发送方。
+/// Metadata of a receive session, used to notify the sender when the receiver cancels actively.
 class _ReceiveSessionMeta {
   final String senderHost;
   final int senderPort;
@@ -88,7 +88,7 @@ class FileTransferService {
   int get serverPort => _httpServer?.port ?? 0;
   String get saveBaseDir => _saveBaseDir;
 
-  /// 动态更新头像数据提供回调（登录/登出时调用）。
+  /// Dynamically update the avatar data provider callback (called on login/logout).
   set avatarProvider(AvatarProvider? provider) {
     _avatarProvider = provider;
     _httpServer?.avatarProvider = provider;
@@ -105,7 +105,7 @@ class FileTransferService {
 
   Stream<TransferSession> get progressStream => _progressController.stream;
 
-  /// 配对请求事件流
+  /// Pairing request event stream
   Stream<PendingPairingRequest> get pairingRequestStream =>
       _pairingController.stream;
 
@@ -244,7 +244,7 @@ class FileTransferService {
     try {
       await _executeSendProtocol(session, peer);
     } catch (e) {
-      // 已被取消（本机或对端）的会话不应被后续的连接错误覆盖为失败。
+      // A session that has been cancelled (locally or by the peer) must not be overwritten as failed by a later connection error.
       if (session.state != TransferState.cancelled) {
         session.state = TransferState.failed;
         session.errorMessage = e.toString();
@@ -434,7 +434,7 @@ class FileTransferService {
         _logger.info('Upload of ${fileInfo.fileName} interrupted by cancel');
         break;
       } catch (e) {
-        // 取消（尤其是接收方取消）会让连接被断开，此时的网络错误不是"失败"。
+        // Cancelling (especially by the receiver) causes the connection to be dropped, and the network error at that point is not a "failure".
         if (session.state == TransferState.cancelled ||
             _cancelledTransferIds.contains(session.transferId)) {
           _logger.info(
@@ -452,7 +452,7 @@ class FileTransferService {
     }
 
     if (session.state == TransferState.cancelled) {
-      // cancelTransfer() 可能已经发送了 cancel，但若 meta 已被移除则无需重复发送
+      // cancelTransfer() may already have sent the cancel, but if the meta has been removed there is no need to send it again
       if (_sendSessionMetas.containsKey(session.transferId)) {
         await _sendCancel(client, peer.host, peer.port, remoteSessionId);
       }
@@ -540,7 +540,7 @@ class FileTransferService {
 
   /// Cancel an active transfer.
   ///
-  /// 立即标记 session 为 cancelled，同时异步通知接收方取消该传输。
+  /// Mark the session as cancelled immediately, and notify the receiver asynchronously to cancel the transfer.
   Future<bool> cancelTransfer(String transferId) async {
     final session = _activeSessions[transferId];
     if (session == null) return false;
@@ -599,10 +599,10 @@ class FileTransferService {
       session.state == TransferState.failed ||
       session.state == TransferState.cancelled;
 
-  /// 对端（接收方）通知取消了本机发起的发送。
+  /// The peer (receiver) notified that it cancelled the send initiated by this device.
   ///
-  /// 将发送会话标记为 cancelled（来源为对端），并让发送循环在下一个数据块停止；
-  /// 同时移除会话元信息，避免再向对端回传一次 cancel。
+  /// Mark the send session as cancelled (the source is the peer), and let the send loop stop at the next data chunk;
+  /// also remove the session metadata to avoid sending a cancel back to the peer again.
   void _handleSendSessionCancelledByPeer(
       String remoteSessionId, String remoteAddress) {
     String? transferId;
@@ -705,7 +705,7 @@ class FileTransferService {
         final decision = await completer.future.timeout(
           const Duration(seconds: 60),
           onTimeout: () {
-            // 让 PendingTransferRequest.accepted 也随之结束（视为拒绝）。
+            // Let PendingTransferRequest.accepted finish as well (treated as declined).
             if (!completer.isCompleted) {
               completer.complete(TransferDecision.decline);
             }
@@ -722,7 +722,7 @@ class FileTransferService {
   void _handleFileReceived(String sessionId, String fileId, String path) {
     _logger.info('File received in session $sessionId: $path');
     final session = _activeSessions[sessionId];
-    // 已取消/已结束的会话不再被迟到的完成事件改写。
+    // A cancelled/finished session is no longer rewritten by a late completion event.
     if (session != null && !_isTerminal(session)) {
       session.fileStates[fileId] = FileTransferState.completed;
       session.fileProgress[fileId] = 1.0;
@@ -743,7 +743,7 @@ class FileTransferService {
       String sessionId, String fileId, double progress) {
     final session = _activeSessions[sessionId];
     if (session == null) return;
-    // 已取消/已结束的会话不再被迟到的进度事件改回"传输中"。
+    // A cancelled/finished session is no longer changed back to "transferring" by a late progress event.
     if (_isTerminal(session)) return;
     session.fileProgress[fileId] = progress;
     session.fileStates[fileId] = FileTransferState.transferring;
@@ -760,7 +760,7 @@ class FileTransferService {
     _logger.warning('Transfer error in session $sessionId: $error');
   }
 
-  /// 接收方收到发送方的 cancel 请求时，将本地接收会话标记为 cancelled。
+  /// When the receiver gets a cancel request from the sender, mark the local receive session as cancelled.
   void _handleSessionCancelled(String sessionId) {
     final session = _activeSessions[sessionId];
     if (session == null) return;
@@ -775,7 +775,7 @@ class FileTransferService {
     _logger.info('Receive session $sessionId cancelled by sender');
   }
 
-  /// 处理配对请求：通过事件流通知上层 UI，等待用户决策
+  /// Handle a pairing request: notify the upper-level UI through the event stream and wait for the user's decision
   Future<bool> _handlePairingRequest(PairingRequest request) async {
     final completer = Completer<bool>();
     final pending = PendingPairingRequest(
@@ -791,7 +791,7 @@ class FileTransferService {
     return completer.future;
   }
 
-  /// 更新本机设备信息（配对响应中返回给请求方）
+  /// Update this device's information (returned to the requester in the pairing response)
   void setLocalDeviceInfo({
     required String fingerprint,
     required String alias,

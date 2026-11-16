@@ -11,10 +11,10 @@ import '../../host/runtime_host.dart';
 import '../../logging/app_logger.dart';
 import '../process_registry.dart';
 
-/// Harness sidecar 状态
+/// Harness sidecar status
 enum HarnessServerState { stopped, starting, running, error }
 
-/// Harness sidecar 状态信息
+/// Harness sidecar status information
 class HarnessServerStatus {
   const HarnessServerStatus({
     required this.state,
@@ -29,7 +29,7 @@ class HarnessServerStatus {
   final int? pid;
 }
 
-/// Harness sidecar 启动结果
+/// Harness sidecar start result
 class HarnessServerStartResult {
   const HarnessServerStartResult({
     required this.success,
@@ -79,10 +79,10 @@ class HarnessServerService {
   bool _disposed = false;
   int _currentPort = defaultPort;
 
-  /// Gateway 代理 Harness 时使用的 sidecar token。
+  /// Sidecar token used when the Gateway proxies Harness.
   ///
-  /// 该 token 只存在于当前 AgentOS 进程与 sidecar 的环境变量中，不从
-  /// AppKit 或公开 SDK 返回。
+  /// This token only exists in the environment variables of the current AgentOS process and the sidecar, and is not returned from
+  /// AppKit or the public SDK.
   String get internalBearerToken => _internalBearerToken;
 
   /// Process-only credential used by the built-in Harness to invoke the
@@ -99,10 +99,10 @@ class HarnessServerService {
 
   String get apiBaseUrl => 'http://127.0.0.1:$_currentPort';
 
-  /// 启动 Harness sidecar。
+  /// Start the Harness sidecar.
   ///
-  /// 端口被其它进程占用时直接失败，不主动终止未知进程；这样 Harness
-  /// 的可选集成不会影响宿主或其它应用的服务。
+  /// When the port is occupied by another process it fails directly and does not actively kill unknown processes; this way the optional Harness
+  /// integration does not affect the host or the services of other apps.
   Future<HarnessServerStartResult> startServer({
     int? port,
     required int gatewayPort,

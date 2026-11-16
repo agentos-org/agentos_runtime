@@ -3,9 +3,9 @@ import 'package:agentos_runtime/src/apps/app_catalog_provider.dart';
 import 'package:agentos_runtime/src/locator/runtime_service_locator.dart';
 import 'package:test/test.dart';
 
-/// 接收策略由定位器持有：宿主常在附近传输服务创建之前就设置策略
-/// （BootController 先 setReceivePolicy，再 setNearbyTransferEnabled），
-/// 这时服务还不存在，策略不能被丢弃，否则会退回"自动接收"。
+/// The receive policy is held by the locator: the host often sets the policy before the nearby transfer service is created
+/// (BootController calls setReceivePolicy first and then setNearbyTransferEnabled),
+/// at which point the service does not exist yet and the policy must not be discarded, otherwise it would fall back to "auto-receive".
 void main() {
   late RuntimeServiceLocator locator;
 
@@ -59,7 +59,7 @@ void main() {
   });
 
   test('transfer event streams exist (and can be subscribed) before start', () {
-    // 订阅者在附近传输启动前就拿到流，服务重建后订阅依旧有效。
+    // A subscriber gets the stream before nearby transfer starts, and the subscription stays valid after the service is rebuilt.
     final progress = locator.fileTransferProgressStream;
     final pending = locator.pendingTransferRequestStream;
     final pairing = locator.pairingRequestStream;

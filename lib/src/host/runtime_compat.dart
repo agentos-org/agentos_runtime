@@ -1,10 +1,10 @@
-/// Flutter foundation 兼容层
+/// Flutter foundation compatibility layer
 ///
-/// 迁移自桌面端的服务代码使用了 `kDebugMode` / `debugPrint`，
-/// 此处提供纯 Dart 等价实现，避免依赖 Flutter。
+/// Service code migrated from the desktop uses `kDebugMode` / `debugPrint`,
+/// so pure Dart equivalents are provided here to avoid depending on Flutter.
 library;
 
-/// 是否为调试模式（assert 仅在 debug/JIT 下启用）
+/// Whether this is debug mode (assert is only enabled in debug/JIT)
 final bool kDebugMode = () {
   var debug = false;
   assert(() {
@@ -14,7 +14,7 @@ final bool kDebugMode = () {
   return debug;
 }();
 
-/// debugPrint 纯 Dart 等价实现
+/// Pure Dart equivalent of debugPrint
 void debugPrint(String? message, {int? wrapWidth}) {
   if (message != null) {
     // ignore: avoid_print

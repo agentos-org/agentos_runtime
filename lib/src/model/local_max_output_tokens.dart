@@ -1,21 +1,21 @@
 import 'model_repository.dart' show ModelTask;
 
-/// 本地 chat 模型默认最大输出 token 数的上限。
+/// Upper bound of the default maximum output tokens of a local chat model.
 ///
-/// 超大上下文（如 128K）下按比例算出的值会过大，单次生成这么长既慢又少见，
-/// 这里统一封顶；需要更大值时在内置模型配置里显式写 `max_output_tokens`。
+/// With a very large context (such as 128K) the proportionally computed value would be too large, and such a long single generation is both slow and rare,
+/// so it is capped uniformly here; when a larger value is needed, write `max_output_tokens` explicitly in the built-in model configuration.
 const int kLocalChatMaxOutputTokensCap = 32768;
 
-/// 小上下文（<= 该值）时输出至少占一半，否则留给输出的空间过小。
+/// With a small context (<= this value) the output takes at least half, otherwise too little room is left for the output.
 const int _kSmallContextThreshold = 8192;
 
-/// 按上下文长度推算 chat 模型的默认最大输出 token 数。
+/// Derive the default maximum output tokens of a chat model from the context length.
 ///
-/// 上下文窗口由输入和输出共用，最大输出不能等于整个窗口，需要给输入留空间：
-/// - 上下文 <= 8192：取 1/2（4096 -> 2048，8192 -> 4096）；
-/// - 上下文 > 8192：普通模型取 1/4（32768 -> 8192）；
-///   推理（带 thinking）模型的思考过程也算输出，取 1/2（32768 -> 16384）；
-/// - 结果不超过 [kLocalChatMaxOutputTokensCap]，且至少为 1。
+/// The context window is shared by input and output, so the maximum output cannot equal the whole window and room must be left for the input:
+/// - context <= 8192: take 1/2 (4096 -> 2048, 8192 -> 4096);
+/// - context > 8192: take 1/4 for ordinary models (32768 -> 8192);
+///   for reasoning (thinking) models the thinking process also counts as output, so take 1/2 (32768 -> 16384);
+/// - the result does not exceed [kLocalChatMaxOutputTokensCap] and is at least 1.
 int defaultChatMaxOutputTokens(int contextSize, {bool reasoning = false}) {
   if (contextSize <= 1) return 1;
   final int value;
@@ -27,16 +27,16 @@ int defaultChatMaxOutputTokens(int contextSize, {bool reasoning = false}) {
   return value.clamp(1, kLocalChatMaxOutputTokensCap);
 }
 
-/// 本地模型对外的最大输出 token 数。
+/// Maximum output tokens that a local model exposes outward.
 ///
-/// - 非 chat 任务（embedding / asr / tts / decision）不生成文本，返回 null，
-///   对外不输出该字段；
-/// - chat 任务：[configured]（内置模型配置 `max_output_tokens`，可手工改成模型
-///   官方的最大生成长度）作为上限，与按当前上下文 [contextSize] 推算出的默认值
-///   （见 [defaultChatMaxOutputTokens]）取较小值。因此调小上下文会自动压低，
-///   调大上下文也不会超过配置上限；没有 [configured]（如手动导入的模型）时直接
-///   使用推算值；
-/// - 上下文长度未知时只能给出 [configured]（可能为 null）。
+/// - non-chat tasks (embedding / asr / tts / decision) do not generate text, so null is returned
+///   and the field is not output;
+/// - chat tasks: [configured] (the built-in model configuration `max_output_tokens`, which can be changed by hand to the model's
+///   official maximum generation length) acts as the upper bound, and the smaller of it and the default derived from the current context [contextSize]
+///   (see [defaultChatMaxOutputTokens]) is taken. So reducing the context lowers it automatically,
+///   while enlarging the context never exceeds the configured upper bound; when there is no [configured] (such as a manually imported model) the derived value
+///   is used directly;
+/// - when the context length is unknown only [configured] (possibly null) can be given.
 int? localMaxOutputTokens({
   required ModelTask task,
   int? configured,

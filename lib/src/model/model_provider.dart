@@ -1,21 +1,21 @@
 import '../i18n/runtime_i18n.dart';
 
-/// 本地模型 provider 规范化工具
+/// Normalization utilities for local model providers
 ///
-/// 全应用统一的"模型提供方"取值集合。无论模型来源是系统内置、agentos 远端、
-/// 用户自定义远端还是用户本地导入，写入本地模型对象时都必须落在以下集合内：
+/// The set of "model provider" values unified across the whole app. Whether the model comes from the system built-ins, agentos remote,
+/// user-defined remote or user-imported local, the value written to a local model object must fall within this set:
 ///
 ///   [openai, openaiCompatible, deepseek, glm, kimi, mimo, minimax, qwen]
 ///
-/// 其中 [openaiCompatible]（OpenAI Compatible）表示"任意 OpenAI 协议兼容端点"，
-/// 是内置模型 / agentos 远端模型 / 用户自定义模型在无法匹配到具体厂商时的默认值。
+/// Among them [openaiCompatible] (OpenAI Compatible) means "any OpenAI-protocol-compatible endpoint",
+/// and is the default value for built-in models / agentos remote models / user-defined models when no specific vendor can be matched.
 ///
-/// 该集合（除 [openaiCompatible] 外）同时充当 liteagent `lite_oneapi` 的上游 adapter
-/// 取值：agentos-api / agentos-kernel 在用 liteagent 发请求时会自动设置
-/// `provider = lite_oneapi`、`adapter = <model.provider>`。由于 `lite_oneapi`
-/// 没有独立的 `openai_compatible` adapter（其 `openai` adapter 本身即通用
-/// /v1/chat/completions），下发请求时需通过 [adapter] 把 [openaiCompatible]
-/// 折叠回 [openai]。
+/// This set (other than [openaiCompatible]) also serves as the values of the upstream adapter of liteagent `lite_oneapi`:
+/// when agentos-api / agentos-kernel send requests with liteagent, they automatically set
+/// `provider = lite_oneapi` and `adapter = <model.provider>`. Since `lite_oneapi`
+/// has no standalone `openai_compatible` adapter (its `openai` adapter is itself the generic
+/// /v1/chat/completions), when sending the request [openaiCompatible] needs to be folded
+/// back to [openai] through [adapter].
 class ModelProvider {
   ModelProvider._();
 
@@ -28,9 +28,9 @@ class ModelProvider {
   static const String minimax = 'minimax';
   static const String qwen = 'qwen';
 
-  /// 规范化后的全部取值（UI 下拉、校验均以此为准）。
+  /// All normalized values (the UI dropdown and validation are based on this).
   ///
-  /// [openaiCompatible] 排在最后（UI 列表末尾），但仍作为各转换场景的默认值。
+  /// [openaiCompatible] comes last (at the end of the UI list), but is still the default value of each conversion scenario.
   static const List<String> all = [
     openai,
     deepseek,
@@ -42,10 +42,10 @@ class ModelProvider {
     openaiCompatible,
   ];
 
-  /// 界面显示用的"科学大小写"名称
+  /// Display names in "proper capitalization" for the UI
   ///
-  /// 仅 [openaiCompatible] 需要随语言切换（中文 `OpenAI兼容` / 英文 `OpenAI Compatible`），
-  /// 其余均为品牌名，不做国际化。
+  /// Only [openaiCompatible] needs to follow the language switch (a localized name in Chinese / `OpenAI Compatible` in English),
+  /// and the rest are brand names that are not internationalized.
   static String displayName(String provider) {
     switch (normalize(provider)) {
       case openaiCompatible:
@@ -68,12 +68,12 @@ class ModelProvider {
     }
   }
 
-  /// 把任意来源的 provider 字符串映射到规范集合；无法匹配时返回 [fallback]
-  /// （默认 [openai]，内置 / agentos 远端等"转换为本地存储"的场景会传入
-  /// [openaiCompatible]）。
+  /// Map a provider string from any source to the canonical set; returns [fallback] when nothing matches
+  /// (default [openai]; scenarios that "convert to local storage", such as built-in / agentos remote models, pass
+  /// [openaiCompatible]).
   ///
-  /// 匹配时忽略大小写并剔除非字母数字字符（如 `z.ai` → `zai`），同时兼容常见
-  /// 品牌/厂商别名（如 `alibaba`/`tongyi` → `qwen`，`moonshot` → `kimi`）。
+  /// Matching ignores case and strips non-alphanumeric characters (such as `z.ai` -> `zai`), and is also compatible with common
+  /// brand/vendor aliases (such as `alibaba`/`tongyi` -> `qwen`, `moonshot` -> `kimi`).
   static String normalize(String? raw, {String fallback = openai}) {
     if (raw == null) return fallback;
     final key = raw.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
@@ -115,11 +115,11 @@ class ModelProvider {
     }
   }
 
-  /// 把 provider 映射为 `lite_oneapi` 识别的上游 adapter 名称。
+  /// Map a provider to the upstream adapter name recognized by `lite_oneapi`.
   ///
-  /// `lite_oneapi` 仅识别 [openai, deepseek, glm, kimi, mimo, minimax, qwen]；
-  /// [openaiCompatible] 没有独立 adapter，统一折叠到 [openai]（通用
-  /// /v1/chat/completions）。其余取值经 [normalize] 后原样返回。
+  /// `lite_oneapi` only recognizes [openai, deepseek, glm, kimi, mimo, minimax, qwen];
+  /// [openaiCompatible] has no standalone adapter and is folded uniformly into [openai] (generic
+  /// /v1/chat/completions). Other values are returned unchanged after [normalize].
   static String adapter(String? provider) {
     final p = normalize(provider);
     return p == openaiCompatible ? openai : p;

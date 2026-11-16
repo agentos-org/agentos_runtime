@@ -129,7 +129,7 @@ void main() {
         legacyDataDirs: [legacyDir],
       );
 
-      // 整树 rename 后仍是旧目录名；0.5.3 migrate() 会再改名为 app/iapp
+      // After a whole-tree rename it is still the old directory name; 0.5.3 migrate() renames it again to app/iapp
       expect(
         await Directory(path.join(dataDir, 'bundled_apps', 'chat')).exists(),
         isTrue,
@@ -161,7 +161,7 @@ void main() {
         jsonEncode({'version': '0.4.0'}),
       );
 
-      // 模拟 Windows 整树 rename 失败：目标路径被同名文件占用
+      // Simulate a failed whole-tree rename on Windows: the target path is occupied by a file with the same name
       await File(dataDir).writeAsString('blocks-rename');
 
       await Migration053.importLegacyIfNeeded(
@@ -179,20 +179,20 @@ void main() {
 
     test('importLegacyIfNeeded never throws on unwritable target parent',
         () async {
-      // Windows 无 /dev/null 语义；仅验证 Unix 上外层 try 吞异常
+      // Windows has no /dev/null semantics; only verify on Unix that the outer try swallows the exception
       if (Platform.isWindows) return;
 
       await Directory(path.join(legacyDir, 'hive_storage')).create(recursive: true);
       await File(path.join(legacyDir, 'hive_storage', 'box.hive'))
           .writeAsString('data');
 
-      // /dev/null 是文件，无法在其下创建目录；外层 try 应吞掉异常
+      // /dev/null is a file and no directory can be created under it; the outer try should swallow the exception
       await Migration053.importLegacyIfNeeded(
         dataDir: path.join('/dev/null', 'com.litevar.agentos'),
         legacyDataDirs: [legacyDir],
       );
 
-      // 源数据不应被误删（导入未能完成）
+      // The source data must not be deleted by mistake (the import could not be completed)
       expect(
         await File(path.join(legacyDir, 'hive_storage', 'box.hive')).exists(),
         isTrue,
@@ -208,7 +208,7 @@ void main() {
         jsonEncode({'version': '0.4.0'}),
       );
 
-      // 模拟：上次导入中断后 Kernel 已在空目标写下 .hive
+      // Simulate: after an interrupted previous import, the Kernel has already written .hive into the empty target
       await Directory(path.join(dataDir, '.hive')).create(recursive: true);
       await File(path.join(dataDir, '.hive', 'kernel_memory.sqlite'))
           .writeAsString('empty');
@@ -245,7 +245,7 @@ void main() {
       await File(path.join(legacyDir, 'models', 'big.gguf'))
           .writeAsString('model-bytes');
 
-      // 逐项 MOVE 中断：hive_storage 已迁到新根，legacy 侧该目录已空/缺失部分
+      // Item-by-item MOVE interrupted: hive_storage has been moved to the new root, and that directory on the legacy side is empty / partially missing
       await Directory(path.join(dataDir, 'hive_storage')).create(recursive: true);
       await File(path.join(dataDir, 'hive_storage', 'only-in-new.txt'))
           .writeAsString('must-not-lose');
@@ -265,7 +265,7 @@ void main() {
         legacyDataDirs: [legacyDir],
       );
 
-      // 救回 + 重导后：legacy 独有与 dataDir 独有都应在新根
+      // After rescue + re-import: both legacy-only and dataDir-only items should be in the new root
       expect(
         await File(path.join(dataDir, 'hive_storage', 'full.txt')).exists(),
         isTrue,
@@ -285,7 +285,7 @@ void main() {
 
     test('import rescues moved-only hive_storage before wiping dataDir',
         () async {
-      // 模拟：hive_storage 已从 legacy MOVE 走，legacy 不再有该目录
+      // Simulate: hive_storage has been MOVEd away from legacy, and legacy no longer has the directory
       await File(path.join(legacyDir, 'migration_state.json')).writeAsString(
         jsonEncode({'version': '0.4.0'}),
       );
@@ -362,7 +362,7 @@ void main() {
           .writeAsString('hive');
       await File(path.join(legacyDir, 'root.txt')).writeAsString('root-ok');
 
-      // dest 已有成功拷贝项；bad/b.gguf 缺失；root.txt 大小不一致视为未成功
+      // dest already has successfully copied items; bad/b.gguf is missing; root.txt with a mismatched size is considered unsuccessful
       await Directory(path.join(dataDir, 'models', 'ok')).create(recursive: true);
       await Directory(path.join(dataDir, 'hive_storage')).create(recursive: true);
       await File(path.join(dataDir, 'models', 'ok', 'a.gguf'))

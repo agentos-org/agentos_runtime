@@ -2,16 +2,16 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-/// 为新建的自定义远端模型生成 id（12 位 hex）。
+/// Generate an id (12 hex characters) for a newly created custom remote model.
 ///
-/// - 输入只包含 [task]、[name]、[baseUrl] 与时间戳，**不含 apiKey**，
-///   避免把凭证参与到可被外部观察的 id 里；
-/// - [taken] 是当前已被占用的所有对外模型 id（本地、平台、自定义、应用，
-///   包括已禁用的），生成结果若已被占用会加盐重试，直到唯一；
-/// - 连续 [maxAttempts] 次都冲突时抛出 [StateError]（实际几乎不可能发生，
-///   只是避免死循环）。
+/// - the input only contains [task], [name], [baseUrl] and a timestamp, and **does not include apiKey**,
+///   so credentials never take part in an externally observable id;
+/// - [taken] is the set of all external model ids already in use (local, platform, custom, app,
+///   including disabled ones); if the generated result is already taken it is salted and retried until unique;
+/// - [StateError] is thrown when [maxAttempts] consecutive attempts all conflict (practically never happens,
+///   it only avoids an infinite loop).
 ///
-/// [now] 仅用于测试时固定时间戳。
+/// [now] is only used to pin the timestamp in tests.
 String generateCustomModelId({
   required String task,
   required String name,

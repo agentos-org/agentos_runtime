@@ -1,45 +1,45 @@
 import '../system/system_capability.dart';
 
-/// 模型方案模型
-/// 表示一个具体的模型部署方案
+/// Model solution model
+/// Represents a concrete model deployment solution
 
-/// 推荐标签
+/// Recommendation label
 enum RecommendationLabel {
-  /// 推荐
+  /// Recommended
   recommended,
-  /// 可运行
+  /// Runnable
   runnable,
-  /// 不推荐（性能可能不佳）
+  /// Not recommended (performance may be poor)
   notRecommended,
 }
 
-/// 模型方案
+/// Model solution
 class ModelSolution {
-  /// 模型仓库 ID（如 llama-3-8b-instruct）
+  /// Model repository ID (such as llama-3-8b-instruct)
   final String repoId;
 
-  /// 模型参数量（B）
+  /// Number of model parameters (B)
   final double paramsB;
 
-  /// 量化方案（如 Q4_K_M, Q5_K_S）
+  /// Quantization scheme (such as Q4_K_M, Q5_K_S)
   final String quantization;
 
-  /// 估计 RAM 占用（GB）
+  /// Estimated RAM usage (GB)
   final double estimatedRAMGB;
 
-  /// 最佳推理后端
+  /// Best inference backend
   final Backend backend;
 
-  /// 推荐标签（可变）
+  /// Recommendation label (mutable)
   RecommendationLabel? label;
 
-  /// 评分（0-100，可变）
+  /// Score (0-100, mutable)
   double? score;
 
-  /// 下载 URL
+  /// Download URL
   final String? downloadUrl;
 
-  /// 文件大小（字节）
+  /// File size (bytes)
   final int? fileSizeBytes;
 
   ModelSolution({
@@ -54,7 +54,7 @@ class ModelSolution {
     this.fileSizeBytes,
   });
 
-  /// 复制并修改部分属性
+  /// Copy and modify some properties
   ModelSolution copyWith({
     String? repoId,
     double? paramsB,
@@ -79,10 +79,10 @@ class ModelSolution {
     );
   }
 
-  /// 文件大小（MB）
+  /// File size (MB)
   double? get fileSizeMB => fileSizeBytes != null ? fileSizeBytes! / (1024 * 1024) : null;
 
-  /// 文件大小（GB）
+  /// File size (GB)
   double? get fileSizeGB => fileSizeBytes != null ? fileSizeBytes! / (1024 * 1024 * 1024) : null;
 
   @override

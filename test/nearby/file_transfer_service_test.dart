@@ -8,8 +8,8 @@ import 'package:agentos_runtime/src/nearby/peer_discovery_service.dart';
 import 'package:agentos_runtime/src/nearby/tls_certificate_manager.dart';
 import 'package:test/test.dart';
 
-/// 在回环地址上用两个真实的 [FileTransferService] 互相传输，
-/// 覆盖"接收方取消"、"发送方取消"和"需确认才接收"三条链路。
+/// Transfer between two real [FileTransferService] instances on the loopback address,
+/// covering the three chains "receiver cancels", "sender cancels" and "confirmation required before receiving".
 void main() {
   late Directory tmp;
   late Directory sendDir;
@@ -18,7 +18,7 @@ void main() {
   late FileTransferService sender;
   late FileTransferService receiver;
 
-  /// 创建一个稀疏大文件（读取很快、几乎不占磁盘），保证传输会持续一小段时间。
+  /// Create a sparse large file (reads fast and takes almost no disk space), ensuring the transfer lasts a short while.
   File createSparseFile(String name, int size) {
     final file = File('${sendDir.path}/$name');
     final raf = file.openSync(mode: FileMode.write);
@@ -44,7 +44,7 @@ void main() {
         targetPort: receiver.serverPort,
       );
 
-  /// 等待接收目录被清空（半截文件的删除是异步的）。
+  /// Wait for the receive directory to be emptied (deleting the partial file is asynchronous).
   Future<List<String>> waitForEmptyRecvDir() async {
     var leftovers = <String>[];
     for (var i = 0; i < 40; i++) {
@@ -73,7 +73,7 @@ void main() {
     sendDir = Directory('${tmp.path}/send')..createSync(recursive: true);
     recvDir = Directory('${tmp.path}/recv')..createSync(recursive: true);
 
-    // 端口 0：由系统分配空闲端口，两个服务互不冲突。
+    // Port 0: the system assigns a free port, so the two services do not conflict.
     sender = FileTransferService(
       peerDiscoveryService: PeerDiscoveryService(
         deviceFingerprint: 'sender-fp',
@@ -109,7 +109,7 @@ void main() {
         () async {
       final bigFile = createSparseFile('big.bin', 256 * 1024 * 1024);
 
-      // 记录接收会话在每个事件投递时的状态，用来检查取消后没有被改回"传输中"。
+      // Record the state of the receive session at each event delivery, to check that it was not changed back to "transferring" after the cancel.
       final recvStates = <TransferState>[];
       String? recvSessionId;
       Future<bool>? cancelResult;
@@ -130,12 +130,12 @@ void main() {
       expect(cancelResult, isNotNull, reason: 'cancel should have been triggered');
       expect(await cancelResult, isTrue);
 
-      // 发送方：被"对方取消"，而不是普通失败，也没有把文件发完。
+      // Sender: it was "cancelled by the peer", not an ordinary failure, and did not finish sending the file.
       expect(session.state, TransferState.cancelled);
       expect(session.cancelSource, TransferCancelSource.peer);
       expect(session.progress, lessThan(1.0));
 
-      // 接收方：状态保持 cancelled，且来源是本机；之后没有被改回 transferring。
+      // Receiver: the state stays cancelled, and the source is this device; afterwards it was not changed back to transferring.
       final recvSession = receiver.getSession(recvSessionId!)!;
       expect(recvSession.state, TransferState.cancelled);
       expect(recvSession.cancelSource, TransferCancelSource.local);
@@ -147,10 +147,10 @@ void main() {
         reason: 'no progress event may revive a cancelled receive session',
       );
 
-      // 残留的半截文件被删除。
+      // The leftover partial file is deleted.
       expect(await waitForEmptyRecvDir(), isEmpty);
 
-      // 接收服务可以马上接收下一次传输（会话已被释放）。
+      // The receive service can receive the next transfer right away (the session has been released).
       final small = File('${sendDir.path}/small.txt')
         ..writeAsStringSync('hello');
       final next = await send(small).timeout(const Duration(seconds: 15));
@@ -161,8 +161,8 @@ void main() {
   group('receiver cancels a sender that ignores the cancel notification', () {
     test('the server still aborts the upload and drops the partial file',
         () async {
-      // 模拟旧版本发送方：不监听 cancel 回调（info.port 指向一个无人监听的端口），
-      // 并且不会因为收到通知而自行停止，只能靠接收方主动断开上传。
+      // Simulate an old-version sender: it does not listen for the cancel callback (info.port points to a port nobody listens on),
+      // and does not stop on its own when notified, so only the receiver actively disconnecting the upload can stop it.
       const totalSize = 200 * 1024 * 1024;
       final client = cert.createTrustAllClient();
       final base = 'https://127.0.0.1:${receiver.serverPort}/api/localsend/v2';
@@ -227,7 +227,7 @@ void main() {
 
       await uploadFinished.future.timeout(const Duration(seconds: 15));
 
-      // 上传没有"一直走到发送成功"：要么连接被断开，要么收到非 200 的响应。
+      // The upload did not "go all the way to a successful send": either the connection was dropped, or a non-200 response was received.
       expect(uploadError != null || uploadStatus != HttpStatus.ok, isTrue,
           reason: 'upload must not succeed after the receiver cancelled');
       expect(sent, lessThan(totalSize));
@@ -285,7 +285,7 @@ void main() {
         autoAcceptedFlags.add(req.autoAccepted);
         acceptedResults.add(req.accepted);
         req.accept();
-        // 重复/矛盾的调用必须被忽略，而不是抛出 StateError。
+        // Duplicate/contradictory calls must be ignored instead of throwing a StateError.
         req.accept();
         req.decline();
       });

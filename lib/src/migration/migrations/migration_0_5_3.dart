@@ -10,13 +10,13 @@ import '../../storage/hive_storage.dart';
 import '../migration.dart';
 import '../support_layout.dart';
 
-/// 0.5.3：数据根 / cache 根换到 `com.litevar.agentos`，应用目录改名为 `app` / `iapp`
+/// 0.5.3: the data root / cache root moves to `com.litevar.agentos`, and the app directories are renamed to `app` / `iapp`
 ///
-/// 流程：
-/// 1. [importLegacyIfNeeded] 整树导入；失败则先搬核心目录，沙盒应用最后
-/// 2. [importLegacyCacheIfNeeded] 整棵 cache 换根（Windows 取消 Product 层）
-/// 3. [migrate] 就地改名 + JSON 绝对路径重写 + 确保目录存在
-/// 4. [migrateAfterHive] 重写 Hive Box 内落在旧根下的绝对路径
+/// Flow:
+/// 1. [importLegacyIfNeeded] imports the whole tree; on failure it moves the core directories first and sandboxed apps last
+/// 2. [importLegacyCacheIfNeeded] switches the whole cache tree to the new root (Windows drops the Product level)
+/// 3. [migrate] renames in place + rewrites absolute paths in JSON + makes sure directories exist
+/// 4. [migrateAfterHive] rewrites absolute paths under the old root inside Hive Boxes
 class Migration053 extends Migration {
   static final Logger _logger = AppLogger.migration;
 
@@ -63,26 +63,26 @@ class Migration053 extends Migration {
     }
   }
 
-  /// 未完成导入标记（放在 dataDir 同级，避免依赖半成品 dataDir）
+  /// Incomplete-import marker (placed next to dataDir, to avoid depending on a half-finished dataDir)
   static String _importMarkerPath(String dataDir) {
     final parent = path.dirname(dataDir);
     final base = path.basename(dataDir);
     return path.join(parent, '.$base.importing_053');
   }
 
-  /// 复制回退时的临时目录（同级，完成后 rename 到 dataDir）
+  /// Temporary directory for the copy fallback (a sibling, renamed to dataDir when finished)
   static String _importStagingPath(String dataDir) => '$dataDir.__importing_053';
 
-  /// 将 legacy Support 整树导入到规范 [dataDir]（含目录改名）
+  /// Import the whole legacy Support tree into the canonical [dataDir] (including directory renames)
   ///
-  /// 幂等：无 legacy 时跳过。
+  /// Idempotent: skipped when there is no legacy.
   ///
-  /// **数据安全原则**：
-  /// - 中途失败不得销毁「唯一副本」（禁止先 MOVE 再失败后删目标重试）
-  /// - 拷贝/移动成功后源删除失败视为垃圾残留，不阻断导入
-  /// - 无论导入是否完全成功，都以新根继续启动，并由 runner 将 0.5.3 标为完成
-  /// - 新根已有 `hive_storage` 时以新路径为准：补齐旧根缺失项后启动，不再回滚
-  /// - 整树 rename 失败后先搬核心顶层目录并晋升；`bundled_apps` / `installed_apps` 放到最后
+  /// **Data safety principles**:
+  /// - a mid-way failure must not destroy the "only copy" (never MOVE first and then delete the target and retry after a failure)
+  /// - when deleting the source fails after a successful copy/move, it is treated as leftover garbage and does not block the import
+  /// - whether or not the import fully succeeds, startup continues with the new root, and the runner marks 0.5.3 as completed
+  /// - when the new root already has `hive_storage`, the new path wins: fill in what the old root is missing and then start, with no more rollback
+  /// - after a whole-tree rename fails, move the core top-level directories first and promote them; `bundled_apps` / `installed_apps` go last
   static Future<void> importLegacyIfNeeded({
     required String dataDir,
     required List<String> legacyDataDirs,
@@ -93,7 +93,7 @@ class Migration053 extends Migration {
         legacyDataDirs: legacyDataDirs,
       );
     } catch (e, st) {
-      // 任何未预料异常都不得阻断启动；尽量确保新根目录可用
+      // No unexpected exception may block startup; do the best to make sure the new root directory is usable
       _logger.warning(
         'Migration053: 导入过程异常，跳过并以新根继续: $dataDir',
         e,
@@ -116,7 +116,7 @@ class Migration053 extends Migration {
     final legacyPeek = await _findLegacySource(dataDir, legacyDataDirs);
     final stagingExists = await _directoryExists(stagingPath);
 
-    // staging 已有核心数据、新根还没有：先晋升，避免回滚
+    // staging already has core data and the new root does not: promote first, to avoid a rollback
     if (stagingExists &&
         await _hasCoreData(stagingPath) &&
         !await _hasCoreData(dataDir)) {
@@ -138,7 +138,7 @@ class Migration053 extends Migration {
       }
     }
 
-    // 新根已有 hive_storage：以新路径为准，不再回滚；有旧根残留则补拷缺失项
+    // The new root already has hive_storage: the new path wins with no more rollback; if the old root has leftovers, top up the missing items
     if (await _hasCoreData(dataDir)) {
       final hasLeftover = legacyPeek != null ||
           await _directoryExists(stagingPath) ||
@@ -156,7 +156,7 @@ class Migration053 extends Migration {
       return;
     }
 
-    // 未完成导入 / 双根并存 / 残留 staging：先救回独有数据，再清理半成品重试
+    // Incomplete import / both roots coexist / leftover staging: first rescue the unique data, then clean up the half-finished result and retry
     final needsRescueCleanup = await _fileExists(marker.path) ||
         await _directoryExists(stagingPath) ||
         (legacyPeek != null && await SupportLayout.hasMeaningfulData(dataDir));
@@ -257,14 +257,14 @@ class Migration053 extends Migration {
     }
   }
 
-  /// 将旧 cache 整树导入到规范 cache 根（与数据根同名）
+  /// Import the whole legacy cache tree into the canonical cache root (same name as the data root)
   ///
   /// - macOS/Linux: `{Caches}/com.litevar.agentos.desktop.agentosDesktop`
   ///   → `{Caches}/com.litevar.agentos`
   /// - Windows: `%LOCALAPPDATA%\com.litevar.agentos.desktop\AgentOS Desktop`
-  ///   → `%LOCALAPPDATA%\com.litevar.agentos`（取消 Product 层，内容上提一层）
+  ///   -> `%LOCALAPPDATA%\com.litevar.agentos` (the Product level is dropped and the content moves up one level)
   ///
-  /// 幂等、失败不抛。应在打开日志文件句柄之前调用，以便同盘 rename 把当天日志接着写。
+  /// Idempotent, never throws on failure. It should be called before the log file handle is opened, so a same-disk rename lets the current day's log continue.
   static Future<void> importLegacyCacheIfNeeded({
     required String cacheDir,
     List<String> legacyCacheDirs = const [],
@@ -323,7 +323,7 @@ class Migration053 extends Migration {
     }
   }
 
-  /// 新根是否已有可启动的核心数据（`hive_storage` 下至少有一个文件）
+  /// Whether the new root already has startable core data (at least one file under `hive_storage`)
   static Future<bool> _hasCoreData(String dirPath) async {
     final hivePath = path.join(dirPath, 'hive_storage');
     if (!await _directoryExists(hivePath)) return false;
@@ -337,7 +337,7 @@ class Migration053 extends Migration {
     return false;
   }
 
-  /// 以新根为准：把旧根 / staging 中新根没有的项补进来，然后继续用新路径
+  /// The new root wins: top up items from the old root / staging that the new root lacks, then keep using the new path
   static Future<void> _commitToNewRoot({
     required String dataDir,
     required String? legacy,
@@ -364,7 +364,7 @@ class Migration053 extends Migration {
     } catch (_) {}
   }
 
-  /// 把 [source] 中目标尚不存在的文件/目录补到 [dest]；目标已有的以新根为准不覆盖
+  /// Top up files/directories from [source] that do not yet exist at the target into [dest]; what the target already has wins and is not overwritten
   static Future<void> _mergeMissingFrom({
     required String source,
     required String dest,
@@ -416,7 +416,7 @@ class Migration053 extends Migration {
               _logger.warning('Migration053: 补入文件失败 $fromPath: $e');
             }
           } else {
-            // 目标已有但明显更小：视为半成品，用源覆盖，避免 dest-wins 留下截断的 hive
+            // The target exists but is clearly smaller: treated as a half-finished copy and overwritten with the source, so dest-wins does not leave a truncated hive
             try {
               final srcLen = await File(_fsPath(fromPath)).length();
               final destLen = await File(_fsPath(toPath)).length();
@@ -436,7 +436,7 @@ class Migration053 extends Migration {
     }
   }
 
-  /// 把 dataDir 中 legacy 缺少的顶层项救回，避免重试删目标时丢唯一副本
+  /// Rescue the top-level items in dataDir that legacy lacks, so the unique copy is not lost when the target is deleted for a retry
   static Future<void> _rescuePartialImportToLegacy({
     required String dataDir,
     required String legacy,
@@ -509,14 +509,14 @@ class Migration053 extends Migration {
     }
   }
 
-  /// 导入策略：整树 rename → 先搬核心顶层目录并晋升 → 最后再迁沙盒应用
+  /// Import strategy: whole-tree rename -> move the core top-level directories first and promote -> migrate sandboxed apps last
   static Future<void> _importLegacyTree({
     required String legacy,
     required String dataDir,
   }) async {
     final stagingPath = _importStagingPath(dataDir);
 
-    /// [hadPartialSkip] 时只清掉已成功落在 [dataDir] 的项，legacy 仅留未拷贝内容
+    /// With [hadPartialSkip], only clear the items that have successfully landed in [dataDir], and legacy keeps only what was not copied
     Future<void> finalizeSuccess({required bool hadPartialSkip}) async {
       if (hadPartialSkip) {
         await pruneLegacyKeepingUncopied(legacy: legacy, dest: dataDir);
@@ -536,7 +536,7 @@ class Migration053 extends Migration {
       'Migration053: 整树 rename 仍失败，改为先搬核心目录，沙盒应用放到最后',
     );
 
-    // 上次可能已把部分顶层目录 rename 进 staging，先救回再重建
+    // The previous run may have already renamed some top-level directories into staging; rescue them first and then rebuild
     await _rescuePartialImportToLegacy(dataDir: stagingPath, legacy: legacy);
     await _deleteIfExists(Directory(stagingPath));
     await _ensureDirectoryPath(dataDir);
@@ -608,13 +608,13 @@ class Migration053 extends Migration {
     await finalizeSuccess(hadPartialSkip: hadPartialSkip);
   }
 
-  /// 按顶层项搬入 [dest]：同卷且未被锁则 rename（大目录几乎瞬时）；
-  /// 失败再 copy，源仍保留。
+  /// Move top-level items into [dest]: rename when on the same volume and not locked (a large directory is almost instant);
+  /// otherwise copy, and the source is still kept.
   ///
-  /// [sandboxContainers] 为 false 时只搬核心数据（hive / models / 配置等）；
-  /// 为 true 时只搬 `bundled_apps` / `installed_apps`（及已改名的 `app` / `iapp`）。
-  /// 沙盒容器整目录 rename 失败后，对其中每个应用再走 rename → copy，
-  /// 避免单个被锁应用拖慢整棵 `bundled_apps` / `installed_apps`。
+  /// When [sandboxContainers] is false only the core data is moved (hive / models / configuration, etc.);
+  /// when true only `bundled_apps` / `installed_apps` (and the renamed `app` / `iapp`) are moved.
+  /// After a whole-directory rename of a sandbox container fails, go through rename -> copy for each app in it,
+  /// so that one locked app does not slow down the whole `bundled_apps` / `installed_apps` tree.
   static Future<({bool ok, bool partialSkip})> _stageByTopLevelRenameOrCopy({
     required String legacy,
     required String dest,
@@ -704,7 +704,7 @@ class Migration053 extends Migration {
     return (ok: anyOk && staged, partialSkip: partialSkip);
   }
 
-  /// 沙盒容器内每个应用 / 旁路文件：先 rename，失败再 copy。
+  /// Every app / side file in a sandbox container: rename first, copy on failure.
   static Future<({bool ok, bool partialSkip})> _moveSandboxAppsRenameOrCopy({
     required String legacyContainer,
     required String destContainer,
@@ -799,7 +799,7 @@ class Migration053 extends Migration {
     return _dartCopyTree(src, dest);
   }
 
-  /// APFS clonefile：同盘大文件几乎瞬时，失败再回退 Dart 复制
+  /// APFS clonefile: a large file on the same disk is almost instant, and Dart copy is the fallback on failure
   static Future<({bool ok, bool partialSkip})> _macosCloneTree(
     String src,
     String dest,
@@ -809,7 +809,7 @@ class Migration053 extends Migration {
       final result = await Process.run('cp', ['-acR', '$src/.', dest]);
       if (result.exitCode == 0 && await _directoryExists(dest)) {
         _logger.info('Migration053: cp -c clone $src → $dest');
-        // clone 成功也不保证每个文件都到了（占用文件可能被跳过），走 prune 而不是整棵删源
+        // A successful clone does not guarantee that every file arrived (locked files may be skipped), so prune instead of deleting the whole source tree
         return (ok: true, partialSkip: true);
       }
       _logger.warning(
@@ -823,14 +823,14 @@ class Migration053 extends Migration {
     }
   }
 
-  /// 对照 [dest]，从 [legacy] 删除已成功拷贝的文件/空目录，只留下未拷贝成功的内容。
+  /// Compare against [dest] and delete from [legacy] the files/empty directories that were copied successfully, leaving only what was not copied.
   ///
-  /// 文件以「目标存在且大小一致」视为拷贝成功；目录在子项裁剪后若为空则删除。
-  /// 源删除失败视为垃圾残留，不阻断迁移。
+  /// A file counts as copied when "the target exists and has the same size"; a directory is deleted if it is empty after its children are pruned.
+  /// A failure to delete the source is treated as leftover garbage and does not block the migration.
   ///
-  /// `bundled_apps` / `installed_apps` 下每个应用目录视为整体：只要该应用有任一
-  /// 文件未拷成功，就整份保留在原路径，并从 `apps.json` 注销。
-  /// 应用已完整拷到新根时，即使源目录删不掉也不从 `apps.json` 移除。
+  /// Each app directory under `bundled_apps` / `installed_apps` is treated as a whole: as soon as any
+  /// file of the app was not copied, the whole app is kept at the original path and unregistered from `apps.json`.
+  /// When an app has been completely copied to the new root, it is not removed from `apps.json` even if the source directory cannot be deleted.
   static Future<void> pruneLegacyKeepingUncopied({
     required String legacy,
     required String dest,
@@ -865,7 +865,7 @@ class Migration053 extends Migration {
         name == SupportLayout.iappDirName;
   }
 
-  /// 旧根 `bundled_apps`/`installed_apps` 在新根可能已改名为 `app`/`iapp`
+  /// In the new root the old `bundled_apps`/`installed_apps` may have been renamed to `app`/`iapp`
   static Future<String> _resolveDestCounterpart({
     required String destParent,
     required String legacyName,
@@ -906,7 +906,7 @@ class Migration053 extends Migration {
         entities.add(entity);
       }
     } catch (e) {
-      // 无法列举则整目录保留（可能正是当初拷贝失败的那棵子树）
+      // If it cannot be listed, the whole directory is kept (it may be exactly the subtree whose copy failed)
       _logger.warning(
         'Migration053: 无法列举 legacy 子树，整目录保留: $legacyDir ($e)',
       );
@@ -928,12 +928,12 @@ class Migration053 extends Migration {
 
       if (entity is Directory) {
         if (inAppContainer) {
-          // 沙盒应用目录：任一文件未迁成功则整份应用留在原路径
+          // Sandbox app directory: if any file was not migrated, the whole app stays at the original path
           if (await _treeFullyCopied(legacyChild, destChild)) {
             await _deleteIfExists(Directory(_fsPath(legacyChild)));
           } else {
             failedSandboxApps.add(name);
-            // 新根里的残缺副本不能再当已安装应用用，避免启动时被 apps.json / 目录扫描加回来
+            // An incomplete copy in the new root must not be used as an installed app, so it is not added back by apps.json / directory scanning at startup
             await _deleteIfExists(Directory(_fsPath(destChild)));
             _logger.warning(
               'Migration053: 应用未完整拷贝，整份保留原路径并从新根注销: $legacyChild',
@@ -952,7 +952,7 @@ class Migration053 extends Migration {
             await _deleteIfExists(Directory(_fsPath(legacyChild)));
           }
         }
-        // dest 无此目录 → 整棵子树都未拷成功，原样保留
+        // dest has no such directory -> the whole subtree was not copied, keep it as is
       } else if (entity is File) {
         if (await _destFileMatchesSource(
           sourcePath: legacyChild,
@@ -970,7 +970,7 @@ class Migration053 extends Migration {
     }
   }
 
-  /// 未迁入新根的沙盒应用从 `apps.json` 注销，启动后不再出现在已安装列表
+  /// Sandbox apps that were not migrated to the new root are unregistered from `apps.json`, and no longer appear in the installed list after startup
   static Future<void> _stripFailedAppsFromAppsJson(
     String destRoot,
     Set<String> failedFolders,
@@ -1033,7 +1033,7 @@ class Migration053 extends Migration {
     return parts.any(failedFolders.contains);
   }
 
-  /// [srcDir] 中每个文件都已出现在 [destDir] 且大小一致
+  /// Every file in [srcDir] has appeared in [destDir] with the same size
   static Future<bool> _treeFullyCopied(String srcDir, String destDir) async {
     if (!await _directoryExists(srcDir)) return true;
     if (!await _directoryExists(destDir)) return false;
@@ -1104,7 +1104,7 @@ class Migration053 extends Migration {
     return false;
   }
 
-  /// Windows：先复制再尽力删源。源删除失败视为垃圾残留，不让迁移失败。
+  /// Windows: copy first, then delete the source on a best-effort basis. A failure to delete the source is treated as leftover garbage and does not fail the migration.
   static Future<({bool ok, bool partialSkip})> _windowsRobocopyMove(
     String src,
     String dest,
@@ -1116,10 +1116,10 @@ class Migration053 extends Migration {
     return copied;
   }
 
-  /// Windows robocopy /E：只复制不删源（用于 staging；扛长路径 / 异常文件名）
+  /// Windows robocopy /E: copy only without deleting the source (for staging; copes with long paths / odd file names)
   ///
-  /// 个别文件拷贝失败（占用、非法名等）不视为整树失败：robocopy 退出码
-  /// bit3(=8) 表示「部分失败」，只要未出现严重错误(16)且目标已生成即成功。
+  /// Failure to copy some individual files (in use, illegal names, etc.) is not treated as a failure of the whole tree: for the robocopy exit code,
+  /// bit3 (=8) means "partial failure", and it counts as success as long as no severe error (16) occurred and the target was created.
   static Future<({bool ok, bool partialSkip})> _windowsRobocopyCopy(
     String src,
     String dest,
@@ -1152,7 +1152,7 @@ class Migration053 extends Migration {
       ];
       final result = await Process.run('robocopy', args);
       final code = result.exitCode;
-      // 0–7：正常；8–15：部分文件失败但仍继续；16+：严重错误
+      // 0-7: normal; 8-15: some files failed but it continues; 16+: severe error
       final fatal = code >= 16 || code < 0;
       final partialSkip = (code & 8) != 0;
       _logger.info(
@@ -1226,7 +1226,7 @@ class Migration053 extends Migration {
       }
     } catch (e) {
       _logger.warning('Migration053: 无法判断目录是否为空 $dirPath: $e');
-      // 无法列举时保守视为非空，避免误删
+      // When it cannot be listed, conservatively treat it as non-empty to avoid deleting by mistake
       return false;
     }
     return true;
@@ -1244,7 +1244,7 @@ class Migration053 extends Migration {
     }
   }
 
-  /// 数据根路径若被同名文件占用，先移除以便创建目录
+  /// If the data root path is occupied by a file with the same name, remove it first so the directory can be created
   static Future<void> _ensureDirectoryPath(String dirPath) async {
     try {
       if (await File(dirPath).exists()) {
@@ -1257,7 +1257,7 @@ class Migration053 extends Migration {
     }
   }
 
-  /// Windows 扩展长度路径前缀，避免深目录（如 Python site-packages）PathNotFound
+  /// Windows extended-length path prefix, to avoid PathNotFound in deep directories (such as Python site-packages)
   static String _fsPath(String p) {
     if (!Platform.isWindows) return p;
     final normalized = path.normalize(p).replaceAll('/', '\\');
@@ -1278,7 +1278,7 @@ class Migration053 extends Migration {
     return p;
   }
 
-  /// Windows 长路径下 [Directory.exists] / [File.exists] 可能抛错而非返回 false
+  /// With Windows long paths [Directory.exists] / [File.exists] may throw instead of returning false
   static Iterable<String> _pathCandidates(String p) sync* {
     yield p;
     if (Platform.isWindows) {
@@ -1318,14 +1318,14 @@ class Migration053 extends Migration {
       await source.delete(recursive: true);
       _logger.info('已删除 legacy 目录: $legacyDir');
     } catch (e) {
-      // 句柄未释放时删不掉很常见；数据已在新根，不应让导入失败
+      // It is common that deletion fails while handles are not released; the data is already in the new root, so it must not fail the import
       _logger.warning(
         'Migration053: 源目录删除失败，保留为垃圾目录，不影响迁移: $legacyDir ($e)',
       );
     }
   }
 
-  /// 旧 cache 根及其空父目录删到 [stopAt] 为止（Windows 顺带清掉 Company 层）
+  /// Delete the old cache root and its empty parent directories up to [stopAt] (on Windows this also removes the Company level)
   static Future<void> _deleteEmptyCacheAncestors(
     String legacyCacheRoot, {
     required String stopAt,
@@ -1339,7 +1339,7 @@ class Migration053 extends Migration {
     }
   }
 
-  /// 只拷目标尚不存在的文件，不覆盖（避免冲掉已打开的当天日志）
+  /// Only copy files that do not exist at the target and never overwrite (to avoid clobbering the log of the current day that is already open)
   static Future<void> _copyMissingTree(String source, String dest) async {
     if (!await _directoryExists(source)) return;
     final srcRoot = await _resolveDirectory(source);
@@ -1491,7 +1491,7 @@ class Migration053 extends Migration {
       await _rewriteJsonFile(appsJson, dataDir, legacies);
     }
 
-    // 兼容尚未改名的旧路径
+    // Compatible with old paths that have not been renamed yet
     final legacyAppsJson = File(
       path.join(dataDir, SupportLayout.legacyInstalledAppsDirName, 'apps.json'),
     );
@@ -1536,7 +1536,7 @@ class Migration053 extends Migration {
       result.addAll(RuntimeEnv.legacyDataDirs);
     }
 
-    // 同级可能残留的旧 bundle 目录名，用于路径重写匹配
+    // Old bundle directory names that may remain as siblings, used for path-rewrite matching
     final parent = path.dirname(dataDir);
     try {
       final parentDir = Directory(parent);
@@ -1552,7 +1552,7 @@ class Migration053 extends Migration {
       }
     } catch (_) {}
 
-    // 约定旧根路径前缀：迁移后旧根已删除，但持久化数据里仍可能残留旧绝对路径
+    // Agreed old-root path prefixes: the old root is deleted after the migration, but persisted data may still hold old absolute paths
     if (Platform.isWindows) {
       final appData = Platform.environment['APPDATA'];
       if (appData != null) {
@@ -1726,7 +1726,7 @@ class Migration053 extends Migration {
       }
     }
 
-    // transfer_history：值为 JSON 字符串
+    // transfer_history: the value is a JSON string
     final history = HiveStorage.transferHistoryBox;
     for (final key in history.keys) {
       final raw = history.get(key);

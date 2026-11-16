@@ -124,7 +124,7 @@ void main() {
 
     test('预检：目标目录中将被覆盖的同名文件可复用空间', () async {
       await writeFile(source, 'a.gguf', 4 * _mb);
-      // 刚好等于余量：没有同名文件时需要 4MB + 256MB，不够；有同名文件时只需 256MB，够
+      // Exactly equal to the margin: without same-named files 4MB + 256MB is needed, which is not enough; with same-named files only 256MB is needed, which is enough
       service.diskSpaceProvider = (_) async => 256 * _mb;
       expect((await runPreCheck()).errorKey, 'migrationInsufficientSpace');
 
@@ -134,10 +134,10 @@ void main() {
     });
 
     test('迁移成功：文件完整复制（含跨多个读写块的大文件），源文件被清理且无失败记录', () async {
-      // 33MB + 尾部不满一块的数据，覆盖「多块 + 最后一块不满」的情况
+      // 33MB + trailing data that does not fill a block, covering the "multiple blocks + a partial last block" case
       await writeFile(source, 'big.gguf', 33 * _mb + 123);
       await writeFile(source, 'small.gguf', 1024);
-      // 这些文件不应被迁移
+      // These files should not be migrated
       await writeFile(source, '.DS_Store', 10);
       await writeFile(source, '._big.gguf', 10);
 
@@ -151,7 +151,7 @@ void main() {
 
       expect(ok, isTrue);
       expect(service.lastFailure, isNull);
-      // 进度只增不减
+      // Progress only increases and never decreases
       for (var i = 1; i < copiedBytes.length; i++) {
         expect(copiedBytes[i], greaterThanOrEqualTo(copiedBytes[i - 1]));
       }
@@ -166,7 +166,7 @@ void main() {
     test('迁移失败（非空间问题）：回滚、源文件保持不变，并记录通用失败原因', () async {
       await writeFile(source, 'a.gguf', 1024);
       await writeFile(source, 'b.gguf', 1024);
-      // 目标目录里放一个与 b.gguf 同名的「目录」，使写入 b.gguf 必然失败
+      // Put a "directory" with the same name as b.gguf in the target directory, so that writing b.gguf is bound to fail
       await Directory(path.join(target.path, 'b.gguf')).create(recursive: true);
 
       final ok = await service.migrate(sourceDir: source.path, targetDir: target.path);
@@ -175,9 +175,9 @@ void main() {
       expect(service.lastFailure, isNotNull);
       expect(service.lastFailure!.errorKey, 'migrationFailedDesc');
       expect(service.lastFailure!.detail, contains('b.gguf'));
-      // 已复制的 a.gguf 被回滚
+      // The already copied a.gguf is rolled back
       expect(await File(path.join(target.path, 'a.gguf')).exists(), isFalse);
-      // 源文件完好
+      // The source files are intact
       expect(await File(path.join(source.path, 'a.gguf')).exists(), isTrue);
       expect(await File(path.join(source.path, 'b.gguf')).exists(), isTrue);
     });

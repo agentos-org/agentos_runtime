@@ -1,7 +1,7 @@
 import 'dart:io';
 
-/// 系统信息服务
-/// 检测 CPU、内存、操作系统等信息，用于选择合适的模型和推理配置
+/// System information service
+/// Detects information such as CPU, memory and operating system, used to choose suitable models and inference configuration
 class SystemInfoService {
   static SystemInfoService? _instance;
   static SystemInfoService get instance => _instance ??= SystemInfoService._();
@@ -10,14 +10,14 @@ class SystemInfoService {
 
   SystemInfo? _cachedInfo;
 
-  /// 获取系统信息（带缓存）
+  /// Get the system information (with caching)
   Future<SystemInfo> getSystemInfo() async {
     if (_cachedInfo != null) return _cachedInfo!;
     _cachedInfo = await _detectSystemInfo();
     return _cachedInfo!;
   }
 
-  /// 刷新系统信息
+  /// Refresh the system information
   Future<SystemInfo> refreshSystemInfo() async {
     _cachedInfo = await _detectSystemInfo();
     return _cachedInfo!;
@@ -49,9 +49,9 @@ class SystemInfoService {
   }
 
   CPUArch _detectArch() {
-    // Dart 没有直接获取 CPU 架构的 API，通过平台判断
+    // Dart has no direct API for the CPU architecture, so it is determined from the platform
     if (Platform.isMacOS) {
-      // macOS 上通过 uname 判断
+      // On macOS it is determined through uname
       final result = Process.runSync('uname', ['-m']);
       final arch = result.stdout.toString().trim();
       if (arch == 'arm64') return CPUArch.arm64;
@@ -59,7 +59,7 @@ class SystemInfoService {
     }
     
     if (Platform.isWindows) {
-      // Windows 通过环境变量判断
+      // On Windows it is determined through environment variables
       final arch = Platform.environment['PROCESSOR_ARCHITECTURE'] ?? '';
       if (arch == 'AMD64') return CPUArch.x86_64;
       if (arch == 'ARM64') return CPUArch.arm64;
@@ -72,7 +72,7 @@ class SystemInfoService {
       if (arch == 'x86_64') return CPUArch.x86_64;
     }
     
-    return CPUArch.x86_64; // 默认假设 x86_64
+    return CPUArch.x86_64; // Assume x86_64 by default
   }
 
   Future<double> _detectTotalMemory() async {
@@ -80,7 +80,7 @@ class SystemInfoService {
       if (Platform.isMacOS) {
         final result = await Process.run('sysctl', ['-n', 'hw.memsize']);
         final bytes = int.tryParse(result.stdout.toString().trim()) ?? 0;
-        return bytes / (1024 * 1024 * 1024); // 转换为 GB
+        return bytes / (1024 * 1024 * 1024); // Convert to GB
       }
       
       if (Platform.isWindows) {
@@ -100,13 +100,13 @@ class SystemInfoService {
         final match = RegExp(r'MemTotal:\s+(\d+)\s+kB').firstMatch(content);
         if (match != null) {
           final kb = int.tryParse(match.group(1) ?? '0') ?? 0;
-          return kb / (1024 * 1024); // kB 转 GB
+          return kb / (1024 * 1024); // Convert kB to GB
         }
       }
     } catch (e) {
-      // 检测失败，返回默认值
+      // Detection failed, return the default value
     }
-    return 8.0; // 默认 8GB
+    return 8.0; // Default 8GB
   }
 
   Future<SIMDSupport> _detectSIMDSupport() async {
@@ -115,7 +115,7 @@ class SystemInfoService {
         final result = await Process.run('sysctl', ['-n', 'machdep.cpu.features']);
         final features = result.stdout.toString().toUpperCase();
         
-        // Apple Silicon 原生支持 NEON
+        // Apple Silicon natively supports NEON
         final archResult = Process.runSync('uname', ['-m']);
         if (archResult.stdout.toString().trim() == 'arm64') {
           return SIMDSupport(
@@ -137,8 +137,8 @@ class SystemInfoService {
       }
       
       if (Platform.isWindows) {
-        // Windows 上检测 CPU 特性较复杂，这里简化处理
-        // 大多数现代 Windows 机器都支持 AVX2
+        // Detecting CPU features on Windows is complicated, so it is simplified here
+        // Most modern Windows machines support AVX2
         final hasVulkan = await _detectVulkanSupport();
         return SIMDSupport(
           hasAVX2: true,
@@ -163,10 +163,10 @@ class SystemInfoService {
         );
       }
     } catch (e) {
-      // 检测失败
+      // Detection failed
     }
     
-    // 默认返回保守配置
+    // Return a conservative configuration by default
     return SIMDSupport(
       hasAVX2: false,
       hasAVX: false,
@@ -176,8 +176,8 @@ class SystemInfoService {
     );
   }
 
-  /// 检测 Vulkan GPU 加速支持
-  /// 通过检查系统中是否存在 vulkan-1.dll 来判断
+  /// Detect Vulkan GPU acceleration support
+  /// Determined by checking whether vulkan-1.dll exists on the system
   Future<bool> _detectVulkanSupport() async {
     if (!Platform.isWindows) return false;
     try {
@@ -193,20 +193,20 @@ class SystemInfoService {
     if (memoryGB >= 32) return 'Q5_K_M';
     if (memoryGB >= 16) return 'Q4_K_M';
     if (memoryGB >= 8) return 'Q4_0';
-    return 'Q2_K'; // 低内存设备
+    return 'Q2_K'; // Low-memory device
   }
 
   String _getRecommendedModelSize(double memoryGB) {
     if (memoryGB >= 32) return '13B';
     if (memoryGB >= 16) return '7B-8B';
     if (memoryGB >= 8) return '3B-7B';
-    return '1B-3B'; // 低内存设备
+    return '1B-3B'; // Low-memory device
   }
 
-  /// 获取推荐的 llama.cpp 二进制目录名称
+  /// Get the recommended llama.cpp binary directory name
   /// 
-  /// 目录命名规则: {os}-{arch}[-{acceleration}]
-  /// 例如: macos-arm64-metal, windows-x64-avx2, linux-arm64
+  /// Directory naming rule: {os}-{arch}[-{acceleration}]
+  /// For example: macos-arm64-metal, windows-x64-avx2, linux-arm64
   String getBinaryDirectory(SystemInfo info) {
     if (info.os == OSType.macOS) {
       if (info.arch == CPUArch.arm64) {
@@ -232,7 +232,7 @@ class SystemInfoService {
     return 'unknown';
   }
 
-  /// 获取 llama-server 二进制文件名（不含路径）
+  /// Get the llama-server binary file name (without the path)
   String getBinaryName(SystemInfo info) {
     if (info.os == OSType.windows) {
       return 'llama-server.exe';
@@ -240,12 +240,12 @@ class SystemInfoService {
     return 'llama-server';
   }
 
-  /// 获取 llama-server 二进制目录名称（含 llama 前缀）
+  /// Get the llama-server binary directory name (with the llama prefix)
   /// 
-  /// 目录命名规则: llama/{os}-{arch}[-{acceleration}]
-  /// 例如: llama/macos-arm64-metal, llama/windows-x64, llama/windows-x64-vulkan
+  /// Directory naming rule: llama/{os}-{arch}[-{acceleration}]
+  /// For example: llama/macos-arm64-metal, llama/windows-x64, llama/windows-x64-vulkan
   /// 
-  /// Windows 平台在支持 Vulkan 时优先使用 vulkan 加速版本
+  /// On Windows, the vulkan-accelerated version is preferred when Vulkan is supported
   String getLlamaBinaryDirectory(SystemInfo info) {
     if (info.os == OSType.windows && info.simdSupport.hasVulkan) {
       if (info.arch == CPUArch.arm64) {
@@ -257,16 +257,16 @@ class SystemInfoService {
     return 'llama/$platformDir';
   }
 
-  /// 获取 whisper-server 二进制目录名称
+  /// Get the whisper-server binary directory name
   /// 
-  /// 目录命名规则: whisper/{os}-{arch}[-{acceleration}]
-  /// 例如: whisper/macos-arm64-metal, whisper/windows-x64
+  /// Directory naming rule: whisper/{os}-{arch}[-{acceleration}]
+  /// For example: whisper/macos-arm64-metal, whisper/windows-x64
   String getWhisperBinaryDirectory(SystemInfo info) {
     final platformDir = getBinaryDirectory(info);
     return 'whisper/$platformDir';
   }
 
-  /// 获取 whisper-server 二进制文件名（不含路径）
+  /// Get the whisper-server binary file name (without the path)
   String getWhisperBinaryName(SystemInfo info) {
     if (info.os == OSType.windows) {
       return 'whisper-server.exe';
@@ -274,16 +274,16 @@ class SystemInfoService {
     return 'whisper-server';
   }
 
-  /// 获取 qwen3-tts-server 二进制目录名称
+  /// Get the qwen3-tts-server binary directory name
   ///
-  /// 目录命名规则: qwen3-tts/{os}-{arch}[-{acceleration}]
-  /// 例如: qwen3-tts/macos-arm64-metal, qwen3-tts/windows-x64
+  /// Directory naming rule: qwen3-tts/{os}-{arch}[-{acceleration}]
+  /// For example: qwen3-tts/macos-arm64-metal, qwen3-tts/windows-x64
   String getTtsBinaryDirectory(SystemInfo info) {
     final platformDir = getBinaryDirectory(info);
     return 'qwen3-tts/$platformDir';
   }
 
-  /// 获取 qwen3-tts-server 二进制文件名（不含路径）
+  /// Get the qwen3-tts-server binary file name (without the path)
   String getTtsBinaryName(SystemInfo info) {
     if (info.os == OSType.windows) {
       return 'qwen3-tts-server.exe';
@@ -291,13 +291,13 @@ class SystemInfoService {
     return 'qwen3-tts-server';
   }
 
-  /// 获取 Sherpa-ONNX 模型目录名称
+  /// Get the Sherpa-ONNX model directory name
   /// 
-  /// 目录命名规则: sherpa-onnx/{os}-{arch}
-  /// 例如: sherpa-onnx/macos-arm64, sherpa-onnx/windows-x86_64
+  /// Directory naming rule: sherpa-onnx/{os}-{arch}
+  /// For example: sherpa-onnx/macos-arm64, sherpa-onnx/windows-x86_64
   String getSherpaOnnxModelDirectory(SystemInfo info) {
     final platformDir = getBinaryDirectory(info);
-    // 移除加速器后缀，只保留 os-arch
+    // Remove the accelerator suffix, keeping only os-arch
     final parts = platformDir.split('-');
     String osArch;
     if (parts.length >= 2) {
@@ -308,13 +308,13 @@ class SystemInfoService {
     return 'sherpa-onnx/$osArch';
   }
 
-  /// 检查系统是否满足最低要求
+  /// Check whether the system meets the minimum requirements
   bool meetsMinimumRequirements(SystemInfo info) {
-    // 最低要求：4GB 内存
+    // Minimum requirement: 4GB of memory
     return info.totalMemoryGB >= 4;
   }
 
-  /// 获取性能预期描述
+  /// Get the performance expectation description
   String getPerformanceExpectation(SystemInfo info) {
     if (info.os == OSType.macOS && info.arch == CPUArch.arm64) {
       if (info.totalMemoryGB >= 16) {
@@ -334,7 +334,7 @@ class SystemInfoService {
   }
 }
 
-/// 操作系统类型
+/// Operating system type
 enum OSType {
   macOS,
   windows,
@@ -342,14 +342,14 @@ enum OSType {
   unknown,
 }
 
-/// CPU 架构
+/// CPU architecture
 enum CPUArch {
   x86_64,
   arm64,
   unknown,
 }
 
-/// SIMD 指令集支持
+/// SIMD instruction set support
 class SIMDSupport {
   final bool hasAVX2;
   final bool hasAVX;
@@ -378,7 +378,7 @@ class SIMDSupport {
   }
 }
 
-/// 系统信息
+/// System information
 class SystemInfo {
   final OSType os;
   final CPUArch arch;

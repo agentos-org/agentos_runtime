@@ -6,27 +6,27 @@ import '../logging/app_logger.dart';
 import '../model/model_repository.dart';
 import 'model_records.dart';
 
-/// 应用持久化数据的 Hive 存储入口
+/// Hive storage entry point for app persistent data
 ///
-/// 模型相关 Box（参考 `migration_0_4_0.dart` 中的迁移逻辑）：
-///   * [boxImportedModels]      已导入本地模型的元数据
-///   * [boxModelContextSizes]   每个模型的 ctx-size 配置
-///   * [boxCustomRemoteModels]  用户自定义远端模型
-///   * [boxRemoteModelsCache]   平台远端模型缓存
+/// Model-related Boxes (see the migration logic in `migration_0_4_0.dart`):
+///   * [boxImportedModels]      metadata of imported local models
+///   * [boxModelContextSizes]   ctx-size configuration of each model
+///   * [boxCustomRemoteModels]  user-defined remote models
+///   * [boxRemoteModelsCache]   platform remote model cache
 ///
-/// 应用偏好 / 状态 Box（同样在 0.4.0 由 JSON 迁移至 Hive）：
-///   * [boxModelManagerSettings] 模型管理器设置（自动运行/上次运行/缓存目录等）
-///   * [boxProcessRegistry]      llama/whisper/tts 子进程注册表（JSON 字符串）
-///   * [boxOpentoolBuiltinState] 内置 opentool server 同步状态
-///   * [boxOpentoolServerNames]  serverId → 显示名缓存
-///   * [boxDockConfig]           Dock 系统/外部应用顺序与隐藏列表
-///   * [boxSystemPrefs]          系统偏好（主题、壁纸、语言等）
-///   * [boxUpdateServerConfig]   自动更新服务器自定义配置
+/// App preference / state Boxes (also migrated from JSON to Hive in 0.4.0):
+///   * [boxModelManagerSettings] model manager settings (auto-run / last run / cache directory, etc.)
+///   * [boxProcessRegistry]      llama/whisper/tts subprocess registry (JSON string)
+///   * [boxOpentoolBuiltinState] sync state of built-in opentool servers
+///   * [boxOpentoolServerNames]  serverId -> display name cache
+///   * [boxDockConfig]           Dock order of system/external apps and the hidden list
+///   * [boxSystemPrefs]          system preferences (theme, wallpaper, language, etc.)
+///   * [boxUpdateServerConfig]   custom configuration of the auto-update server
 ///
-/// `download_states` 维持原 JSON 文件，因为它依赖磁盘 `.download` 临时文件，
-/// 与 Hive 抽象耦合度低，迁移收益小。
+/// `download_states` stays as the original JSON file, because it depends on the on-disk `.download` temporary files,
+/// has a low degree of coupling with the Hive abstraction, and migrating it brings little benefit.
 ///
-/// 所有 Box 文件存放在 `<appSupportDir>/hive_storage/` 子目录下，避免污染主目录。
+/// All Box files are stored under the `<appSupportDir>/hive_storage/` subdirectory, to avoid polluting the main directory.
 class HiveStorage {
   static final Logger _logger = AppLogger.bootstrap;
 
@@ -55,15 +55,15 @@ class HiveStorage {
 
   static bool get isInitialized => _initialized;
 
-  /// 计算 Hive 数据目录（与 [Hive.init] 使用的目录一致）
+  /// Compute the Hive data directory (consistent with the directory used by [Hive.init])
   ///
-  /// 在迁移阶段会被复用以校验 Hive 是否已就绪。
+  /// Reused in the migration phase to verify that Hive is ready.
   static String hiveDirFor(String appSupportPath) =>
       path.join(appSupportPath, _hiveSubDir);
 
-  /// 初始化 Hive 与所有业务 Box；幂等。
+  /// Initialize Hive and all business Boxes; idempotent.
   ///
-  /// 由 [MigrationRunner] 在换根导入之后、首个依赖 Hive 的迁移之前调用。
+  /// Called by [MigrationRunner] after the root-switch import and before the first Hive-dependent migration.
   static Future<void> init(String appSupportPath) async {
     if (_initialized) return;
 
@@ -108,7 +108,7 @@ class HiveStorage {
     reg<AppModelRecord>(AppModelRecordAdapter());
   }
 
-  /// 关闭所有 Box（应用退出时可调用；不强制）
+  /// Close all Boxes (can be called on app exit; not mandatory)
   static Future<void> close() async {
     if (!_initialized) return;
     await Hive.close();
@@ -116,7 +116,7 @@ class HiveStorage {
     _hiveDir = null;
   }
 
-  // ===== 强类型 Box 访问器 =====
+  // ===== Strongly typed Box accessors =====
 
   static Box<ImportedModelRecord> get importedModelsBox {
     _ensureInitialized();
@@ -191,6 +191,6 @@ class HiveStorage {
     }
   }
 
-  /// 调试/诊断用：当前 Hive 数据目录（未初始化返回 null）
+  /// For debugging/diagnostics: the current Hive data directory (null if not initialized)
   static String? get hiveDir => _hiveDir;
 }

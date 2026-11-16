@@ -7,7 +7,7 @@ import 'package:path/path.dart' as path;
 import '../../logging/app_logger.dart';
 import '../migration.dart';
 
-/// 与 `assets/bin/bundled_apps/manifest.json` 中 `apps` 保持一致（迁移时无法读 assets，需手工同步）
+/// Keep consistent with `apps` in `assets/bin/bundled_apps/manifest.json` (assets cannot be read during migration, so it must be synced manually)
 const _kManifestBundledIds = {
   'agentos-chat',
   'fenn-files',
@@ -15,8 +15,8 @@ const _kManifestBundledIds = {
   'cory-text',
 };
 
-/// 将 Agent Store 非内置应用从 `bundled_apps` 迁入 `installed_apps`，合并遗留 `metadata.json` 至 `app.json`，
-/// 并将 `installed_apps/apps.json` 与旧版扁平外部安装整理为 `{id, folder}` 注册表。
+/// Move the non-built-in Agent Store apps from `bundled_apps` to `installed_apps`, merge the legacy `metadata.json` into `app.json`,
+/// and tidy `installed_apps/apps.json` and the old flat external installs into an `{id, folder}` registry.
 class Migration037 extends Migration {
   static final Logger _logger = AppLogger.migration;
 
@@ -298,10 +298,10 @@ class Migration037 extends Migration {
     }
   }
 
-  /// 当前平台 key（`darwin-arm64` / `windows-x64` / `linux-arm64` 等）
+  /// Current platform key (`darwin-arm64` / `windows-x64` / `linux-arm64`, etc.)
   ///
-  /// 原实现位于 desktop 的 AppsCatalogClient，迁移到 runtime 后内联，
-  /// 避免依赖桌面端 app catalog 模块。
+  /// The original implementation lived in desktop's AppsCatalogClient and was inlined after moving to the runtime,
+  /// to avoid depending on the desktop app catalog module.
   static String? _currentPlatformKey() {
     String os;
     if (Platform.isMacOS) {

@@ -4,8 +4,8 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:hive/hive.dart';
 
-// agentos_api 同样导出了 ModelTask（task=chat/embedding/asr/tts），但 runtime
-// 的 ModelTask 还携带端口分配等本地信息，故在此隐藏 api 包的 ModelTask。
+// agentos_api also exports ModelTask (task=chat/embedding/asr/tts), but the runtime's
+// ModelTask also carries local information such as port allocation, so the ModelTask of the api package is hidden here.
 import 'package:agentos_api/agentos_api.dart' hide ModelTask;
 
 import '../apps/app_catalog_provider.dart';
@@ -29,12 +29,12 @@ import '../supervisor/services/opentool_daemon_service.dart';
 import '../supervisor/services/tts_service.dart';
 import '../supervisor/services/whisper_service.dart';
 
-/// AgentOS Runtime 服务定位器
+/// AgentOS Runtime service locator
 ///
-/// 原 agentos_desktop 的 DesktopServiceLocator 下沉实现：
-/// - 服务端口与状态来自 runtime 受管服务；
-/// - 远端模型来自 [ModelStore]（替代原 GetX ModelManagerController）；
-/// - 应用列表来自 [AppCatalogProvider]（desktop 注入第三方应用，embedding 为空）。
+/// Implementation moved down from DesktopServiceLocator of the former agentos_desktop:
+/// - service ports and status come from the services managed by the runtime;
+/// - remote models come from [ModelStore] (replacing the former GetX ModelManagerController);
+/// - the app list comes from [AppCatalogProvider] (desktop injects third-party apps, embedding is empty).
 class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocator, AppModelStore {
   static final _logger = AppLogger.gateway;
 
@@ -50,7 +50,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   /// The desktop host attaches it after AppDaemon and AdminServer initialize.
   AppOpenToolProvider? appOpenToolProvider;
 
-  /// 应用目录提供方（宿主可在初始化后替换）
+  /// App catalog provider (the host may replace it after initialization)
   AppCatalogProvider get appCatalog => _appCatalog;
   set appCatalog(AppCatalogProvider provider) => _appCatalog = provider;
 
@@ -77,13 +77,13 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   final _peerEventProxy = StreamController<PeerDeviceEvent>.broadcast();
   StreamSubscription<PeerDeviceEvent>? _peerEventPipe;
 
-  /// 接收策略由定位器持有：宿主可能在附近传输服务创建之前设置策略，
-  /// 服务也会随开关被销毁/重建，策略不能跟着服务一起丢失。
-  /// key 为 bundleId，null 对应 [_defaultReceivePolicyKey]。
+  /// The receive policy is held by the locator: the host may set the policy before the nearby transfer service is created,
+  /// and the service is also destroyed/rebuilt along with the switch, so the policy must not be lost together with the service.
+  /// The key is the bundleId; null corresponds to [_defaultReceivePolicyKey].
   static const String _defaultReceivePolicyKey = '_default';
   final Map<String, FileReceivePolicy> _receivePolicies = {};
 
-  /// 文件传输相关事件流的稳定代理：订阅者拿到的流不随服务重建而失效。
+  /// Stable proxy of the file transfer related event streams: the streams subscribers get do not become invalid when the service is rebuilt.
   final _pendingTransferProxy =
       StreamController<PendingTransferRequest>.broadcast();
   final _fileProgressProxy = StreamController<TransferSession>.broadcast();
@@ -93,7 +93,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   /// Current user profile (synchronous access for local queries).
   UserProfile? get userProfile => _userProfile;
 
-  /// Desktop 宿主注入当前用户信息
+  /// The Desktop host injects the current user information
   void setUserProfile(UserProfile? profile) {
     _userProfile = profile;
     _peerDiscoveryService?.updateLocalProfile(profile);
@@ -106,20 +106,20 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     );
   }
 
-  /// Desktop 宿主注入头像数据提供回调。
-  /// 动态传播到运行中的 FileTransferService / TransferHttpServer，
-  /// 确保登录后立即生效。
+  /// The Desktop host injects the avatar data provider callback.
+  /// It is propagated dynamically to the running FileTransferService / TransferHttpServer,
+  /// making sure it takes effect immediately after login.
   void setAvatarProvider(AvatarProvider? provider) {
     _avatarProvider = provider;
     _fileTransferService?.avatarProvider = provider;
   }
 
-  /// Desktop 宿主注入设备指纹
+  /// The Desktop host injects the device fingerprint
   void setDeviceFingerprint(String fingerprint) {
     _deviceFingerprint = fingerprint;
   }
 
-  /// Desktop 宿主注入设备显示名
+  /// The Desktop host injects the device display name
   void setDeviceDisplayName(String name) {
     _deviceDisplayName = name;
     _peerDiscoveryService?.updateDeviceName(name);
@@ -127,7 +127,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
 
   Future<void>? _nearbyReadyFuture;
 
-  /// Desktop 宿主更新附近传输开关
+  /// The Desktop host updates the nearby transfer switch
   void setNearbyTransferEnabled(bool enabled) {
     if (_nearbyTransferEnabled == enabled) return;
     _nearbyTransferEnabled = enabled;
@@ -187,7 +187,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       );
       _fileTransferService = service;
 
-      // 服务开始监听前先恢复接收策略并接上事件代理，避免出现策略缺省(自动接收)的窗口。
+      // Restore the receive policy and attach the event proxy before the service starts listening, to avoid a window where the policy is unset (auto-receive).
       _applyReceivePolicies(service);
       _attachFileServicePipes(service);
       await service.start();
@@ -208,7 +208,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     }
   }
 
-  /// 把已保存的接收策略应用到（新建的）文件传输服务。
+  /// Apply the saved receive policy to the (newly created) file transfer service.
   void _applyReceivePolicies(FileTransferService service) {
     for (final entry in _receivePolicies.entries) {
       service.setReceivePolicy(
@@ -218,7 +218,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     }
   }
 
-  /// 将服务的事件流转发到定位器持有的稳定代理流。
+  /// Forward the service's event streams to the stable proxy streams held by the locator.
   void _attachFileServicePipes(FileTransferService service) {
     _fileServicePipes
       ..add(service.pendingTransferStream.listen(_pendingTransferProxy.add))
@@ -226,16 +226,16 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       ..add(service.pairingRequestStream.listen(_pairingProxy.add));
   }
 
-  /// 停用旧的文件传输服务并断开其事件管道。
+  /// Deactivate the old file transfer service and disconnect its event pipeline.
   ///
-  /// 管道要等 `stop()` 完成之后才断开：停止时服务会为进行中的会话发出
-  /// cancelled 事件，这些事件仍需转发给订阅者（通知、历史记录等）。
+  /// The pipeline is only disconnected after `stop()` completes: when stopping, the service emits
+  /// cancelled events for sessions in progress, and these events still need to be forwarded to subscribers (notifications, history, etc.).
   void _retireFileTransferService(FileTransferService? service) {
     final pipes = List<StreamSubscription<dynamic>>.of(_fileServicePipes);
     _fileServicePipes.clear();
 
     Future<void> cancelPipes() async {
-      // 让已排队的事件先投递完毕。
+      // Let the queued events be delivered first.
       await Future<void>.delayed(Duration.zero);
       for (final pipe in pipes) {
         await pipe.cancel();
@@ -421,18 +421,18 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   /// Raw pending transfer request stream (includes accept/decline callbacks).
   /// Also triggers automatic receive-history recording on transfer completion.
   ///
-  /// 流由定位器持有，附近传输开关切换（服务重建）后订阅依旧有效。
+  /// The streams are held by the locator, so subscriptions stay valid after the nearby transfer switch is toggled (service rebuilt).
   Stream<PendingTransferRequest>? get pendingTransferRequestStream =>
       _pendingTransferProxy.stream.map((req) {
         _autoRecordReceiveHistory(req);
         return req;
       });
 
-  /// 配对请求事件流（同样不随服务重建而失效）
+  /// Pairing request event stream (likewise not invalidated by service rebuilds)
   Stream<PendingPairingRequest>? get pairingRequestStream =>
       _pairingProxy.stream;
 
-  /// 通过 HTTPS 向指定 IP 发送配对请求
+  /// Send a pairing request to the given IP over HTTPS
   Future<PairingRequest?> sendPairingRequest({
     required String targetHost,
     int targetPort = 53417,
@@ -554,7 +554,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
 
   @override
   void setReceivePolicy(FileReceivePolicy policy, {String? bundleId}) {
-    // 先保存再下发：附近传输服务可能尚未创建，或之后会被重建。
+    // Save first and then dispatch: the nearby transfer service may not have been created yet, or will be rebuilt later.
     _receivePolicies[bundleId ?? _defaultReceivePolicyKey] = policy;
     _fileTransferService?.setReceivePolicy(policy, bundleId: bundleId);
   }
@@ -612,7 +612,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         _writeReceiveHistory(req, session);
       }
     });
-    // 被拒绝/超时的请求不会产生接收会话，也就不会有终态事件：及时取消订阅。
+    // A rejected/timed-out request produces no receive session and therefore no terminal event: cancel the subscription promptly.
     unawaited(req.accepted.then((accepted) {
       if (!accepted) sub?.cancel();
     }));
@@ -821,7 +821,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     }
   }
 
-  /// 释放服务状态流资源
+  /// Release the service status stream resources
   void dispose() {
     for (final sub in _serviceStatusSubs) {
       sub.cancel();
@@ -830,7 +830,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     _serviceStatusController.close();
   }
 
-  /// 服务键到 ModelTask 的映射
+  /// Mapping from service key to ModelTask
   static const Map<String, ModelTask> _serviceKeyToModelType = {
     'llm_chat': ModelTask.chat,
     'llm_embedding': ModelTask.embedding,
@@ -839,10 +839,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     'llm_decision': ModelTask.decision,
   };
 
-  /// 通过 hash id 反查运行中的本地模型端口
+  /// Look up the port of a running local model by hash id
   ///
-  /// 遍历所有运行实例，用 (type, internalId) 重新计算 hash 并匹配，
-  /// 保证与 getLlmModelList 中的 id 生成规则一致
+  /// Iterate over all running instances, recompute the hash with (type, internalId) and match,
+  /// to stay consistent with the id generation rule in getLlmModelList
   int? _getPortByHashId(LlamaService llamaService, String hashId) {
     for (final instance in llamaService.runningInstances) {
       final internalId = instance.currentModelId;
@@ -854,7 +854,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     return null;
   }
 
-  /// 基于模型类型和内部 id 生成确定性 hash id（SHA-256 前 12 位 hex）
+  /// Generate a deterministic hash id from the model type and internal id (first 12 hex characters of SHA-256)
   String _generateModelHashId(String type, String modelId) {
     final input = '$type:$modelId';
     final bytes = utf8.encode(input);
@@ -935,18 +935,18 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     final modelList = <LlmModelInfo>[];
     final modelRepository = ModelRepository.instance;
 
-    // 获取所有内置模型信息（用于查找模型详情）
+    // Get all built-in model information (used to look up model details)
     final builtinModels = await modelRepository.getBuiltinModels();
     final importedModelsMeta = await modelRepository.getImportedModelsMeta();
     final ctxSizes = await modelRepository.getAllModelContextSizes();
 
-    // 获取 LlamaService 的所有运行实例
+    // Get all running instances of LlamaService
     final llamaInstances = LlamaService.instance.runningInstances;
     for (final instance in llamaInstances) {
       final modelId = instance.currentModelId;
       if (modelId == null) continue;
 
-      // 尝试从内置模型中查找详细信息
+      // Try to find detailed information from the built-in models
       final builtinModel =
           builtinModels.where((m) => m.id == modelId).firstOrNull;
       final importedMeta = importedModelsMeta[modelId];
@@ -962,7 +962,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
               _legacyTypeFor(task, vision), builtinModel.id),
           name: builtinModel.name,
           alias: '',
-          // 本地模型统一通过 llama.cpp server OpenAI 兼容端点，adapter 应为 openai
+          // Local models all go through the llama.cpp server OpenAI-compatible endpoint, so the adapter should be openai
           provider: ModelProvider.openai,
           description: builtinModel.description,
           parameters: builtinModel.parameters,
@@ -998,7 +998,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
           id: _generateModelHashId(legacyType, modelId),
           name: modelId,
           alias: importedMeta.alias,
-          // 本地导入模型同样通过 llama.cpp server OpenAI 兼容端点
+          // Locally imported models also go through the llama.cpp server OpenAI-compatible endpoint
           provider: ModelProvider.openai,
           description: 'imported ${task.name} model',
           parameters: '',
@@ -1047,7 +1047,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
           repoId: '',
           type: legacyType,
           contextWindowSize: ctxSize,
-          // 未知模型没有能力信息，按普通（非推理）模型推算。
+          // An unknown model has no capability information, so it is inferred as an ordinary (non-reasoning) model.
           maxOutputTokens: localMaxOutputTokens(task: task, contextSize: ctxSize),
           task: task.name,
           inputModalities: _defaultInputs(task),
@@ -1056,12 +1056,12 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       }
     }
 
-    // 获取 WhisperService 的运行状态
+    // Get the running state of WhisperService
     final whisperService = WhisperService.instance;
     if (whisperService.isRunning) {
       final modelId = whisperService.runningModelId;
       if (modelId != null) {
-        // 尝试从内置模型中查找 Whisper 模型详情
+        // Try to find Whisper model details from the built-in models
         final builtinModel =
             builtinModels.where((m) => m.id == modelId).firstOrNull;
         final importedMeta = importedModelsMeta[modelId];
@@ -1145,7 +1145,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       }
     }
 
-    // 获取 TtsService 的所有运行实例
+    // Get all running instances of TtsService
     final ttsInstances = TtsService.instance.runningInstances;
     for (final ttsInstance in ttsInstances) {
       final modelId = ttsInstance.currentModelId;
@@ -1229,7 +1229,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       }
     }
 
-    // 追加远端模型（平台 + 自定义），来源：ModelStore（Hive 持久化 + 宿主同步）
+    // Append remote models (platform + custom), sourced from ModelStore (Hive persistence + host sync)
     final store = ModelStore.instance;
     for (final remote in store.platformRemoteModels.where((m) => !m.isDisabled)) {
       modelList.add(_remoteRecordToLlmModelInfo(remote, isCustom: false));
@@ -1238,14 +1238,14 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       modelList.add(_remoteRecordToLlmModelInfo(remote, isCustom: true));
     }
 
-    // 追加第三方应用注册的模型
+    // Append models registered by third-party apps
     for (final appModel in store.availableAppModels.where((m) => !m.isDisabled)) {
       modelList.add(_appRecordToLlmModelInfo(appModel));
     }
 
-    // 组装期兜底去重：id 相同时第一方优先于应用模型，同层先出现者保留。
-    // 正常情况下不会触发（应用模型 hashid 由 bundleId + name 生成，与第一方 id 重复
-    // 的概率极低），触发说明 id 与其他模型冲突，需要提示而不是静默吞掉。
+    // De-duplication safety net at assembly time: with the same id a first-party model wins over an app model, and within one tier the first to appear is kept.
+    // It normally never triggers (an app model's hashid is generated from bundleId + name, and the chance of colliding with a first-party id
+    // is extremely low); when it triggers the id conflicts with another model, which must be reported rather than swallowed silently.
     final deduped = dedupeModelsById(modelList);
     for (final conflict in deduped.conflicts) {
       final key = '${conflict.id}|${conflict.dropped.source.name}|'
@@ -1262,13 +1262,13 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     return deduped.models;
   }
 
-  /// 已记录过的 id 冲突，避免每次刷新模型列表都重复告警。
+  /// id conflicts already recorded, to avoid warning again on every model list refresh.
   final Set<String> _loggedIdConflicts = <String>{};
 
-  /// 当前所有对外输出 id 的集合，包含已禁用的平台 / 自定义 / 应用模型。
+  /// The set of all ids currently output, including disabled platform / custom / app models.
   ///
-  /// 用于创建自定义模型时避免 id 与其他类别冲突：已禁用的模型随时可能被重新启用，
-  /// 因此它们的 id 也要算作"已占用"。
+  /// Used to avoid id conflicts with other categories when creating custom models: a disabled model may be re-enabled at any time,
+  /// so their ids also count as "taken".
   Future<Set<String>> collectModelIds() async {
     final ids = <String>{};
     for (final model in await getLlmModelList()) {
@@ -1329,7 +1329,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         app.inputModalities.contains(Modality.video);
     final legacyType = _legacyTypeFor(app.task, vision);
     return LlmModelInfo(
-      // 对外 id 就是网关注册时生成的 hashid。
+      // The external id is the hashid generated when the gateway registered the model.
       id: app.id,
       name: app.name,
       alias: app.alias,
@@ -1351,7 +1351,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       isCustom: false,
       isAppModel: true,
       appBundleId: app.appBundleId,
-      // 旧版本记录可能没有 appName；回退为 bundleId，保证使用端的应用分组一定有可展示名称。
+      // Records from old versions may have no appName; falls back to the bundleId, so the app grouping on the consumer side always has a displayable name.
       appName: app.appName.trim().isNotEmpty ? app.appName : app.appBundleId,
       task: app.task.name,
       inputModalities: _modalityValues(app.inputModalities),
@@ -1397,19 +1397,19 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     await ModelStore.instance.addAppModel(_appModelDataToRecord(model));
   }
 
-  /// [id] 是模型的 hashid（见 [AppModelData.id]）。
+  /// [id] is the hashid of the model (see [AppModelData.id]).
   @override
   Future<bool> updateAppModel(String id, AppModelData model) async {
     return ModelStore.instance.updateAppModel(id, _appModelDataToRecord(model));
   }
 
-  /// [id] 是模型的 hashid。
+  /// [id] is the hashid of the model.
   @override
   Future<bool> deleteAppModel(String id) async {
     return ModelStore.instance.deleteAppModel(id);
   }
 
-  /// [id] 是模型的 hashid。
+  /// [id] is the hashid of the model.
   @override
   Future<bool> toggleAppModelDisabled(String id) async {
     return ModelStore.instance.toggleAppModelDisabled(id);
@@ -1429,9 +1429,9 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       }
     }
 
-    // 调用方未给出（或全部无法识别）时，按任务类型派生默认模态，
-    // 而不是一律回退到 text：decision 输出 decisions、asr 输入 audio、
-    // tts 输出 audio。
+    // When the caller gives nothing (or none can be recognized), the default modalities are derived from the task type
+    // instead of always falling back to text: decision outputs decisions, asr takes audio as input,
+    // tts outputs audio.
     List<Modality> parseModalities(List<String> wire, List<String> fallback) {
       List<Modality> parse(List<String> values) => values
           .map(Modality.fromString)
@@ -1472,7 +1472,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   // LlmModelInfo schema helpers
   // ===========================================================================
 
-  /// 把 [task] + [vision] 反向映射回 0.3.7 旧 `type` 字符串。
+  /// Map [task] + [vision] back to the legacy 0.3.7 `type` string.
   static String _legacyTypeFor(ModelTask task, bool vision) {
     switch (task) {
       case ModelTask.embedding:
@@ -1491,7 +1491,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   static List<String> _modalityValues(List<Modality> ms) =>
       ms.map((m) => m.value).toList(growable: false);
 
-  /// 当 modality 元数据缺失时按任务类型派生默认值。
+  /// Derive default values by task type when the modality metadata is missing.
   static List<String> _defaultInputs(ModelTask task, {bool vision = false}) {
     switch (task) {
       case ModelTask.chat:

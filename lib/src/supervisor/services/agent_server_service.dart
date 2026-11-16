@@ -9,10 +9,10 @@ import '../../host/runtime_host.dart';
 import '../../i18n/runtime_i18n.dart';
 import '../../logging/app_logger.dart';
 
-/// LiteAgent 服务状态
+/// LiteAgent service status
 enum AgentServerState { stopped, starting, running, error }
 
-/// LiteAgent 状态信息
+/// LiteAgent status information
 class AgentServerStatus {
   final AgentServerState state;
   final String message;
@@ -27,7 +27,7 @@ class AgentServerStatus {
   });
 }
 
-/// LiteAgent 启动结果
+/// LiteAgent start result
 class AgentServerStartResult {
   final bool success;
   final String? error;
@@ -42,10 +42,10 @@ class AgentServerStartResult {
   });
 }
 
-/// LiteAgent 服务管理器
+/// LiteAgent service manager
 ///
-/// 负责启动、停止和管理本地 LiteAgent 进程
-/// 端口固定为 9527（通过 config.json 配置）
+/// Responsible for starting, stopping and managing the local LiteAgent process
+/// The port is fixed at 9527 (configured through config.json)
 class AgentServerService {
   static AgentServerService? _instance;
   static AgentServerService get instance =>
@@ -59,35 +59,35 @@ class AgentServerService {
   bool _isRunning = false;
   String? _libraryPath;
 
-  // 固定端口（与 config.json 保持一致）
+  // Fixed port (kept consistent with config.json)
   static const int defaultPort = 9527;
   final int _currentPort = defaultPort;
 
   final _statusController = StreamController<AgentServerStatus>.broadcast();
 
-  /// 服务状态流
+  /// Service status stream
   Stream<AgentServerStatus> get statusStream => _statusController.stream;
 
-  /// 当前是否运行中
+  /// Whether it is currently running
   bool get isRunning => _isRunning;
 
-  /// 当前端口
+  /// Current port
   int get currentPort => _currentPort;
 
-  /// 当前子进程 PID（未运行时为 null），供监控/资源采样使用
+  /// PID of the current child process (null when not running), used for monitoring/resource sampling
   int? get pid => _serverProcess?.pid;
 
-  /// API 基础地址
+  /// API base address
   String get apiBaseUrl => 'http://127.0.0.1:$_currentPort';
 
-  /// 启动 LiteAgent
+  /// Start LiteAgent
   Future<AgentServerStartResult> startServer() async {
-    // 如果已在运行，先停止
+    // If it is already running, stop it first
     if (_isRunning) {
       await stopServer();
     }
 
-    // 查找二进制文件路径
+    // Find the binary path
     final binaryPath = await _findBinaryPath();
     if (binaryPath == null) {
       return AgentServerStartResult(
@@ -96,7 +96,7 @@ class AgentServerService {
       );
     }
 
-    // 检查二进制是否存在
+    // Check whether the binary exists
     final binaryFile = File(binaryPath);
     if (!await binaryFile.exists()) {
       return AgentServerStartResult(
@@ -105,13 +105,13 @@ class AgentServerService {
       );
     }
 
-    // 启动前先清理端口占用（与 lite_player_core 一致）
+    // Clean up port usage before starting (consistent with lite_player_core)
     await _killProcessUsingPort(_currentPort);
 
-    // 等待端口释放
+    // Wait for the port to be released
     await Future.delayed(const Duration(milliseconds: 300));
 
-    // 检查端口是否可用
+    // Check whether the port is available
     final portAvailable = await _checkPortAvailable();
     if (!portAvailable) {
       final processInfo = await _findProcessOnPort(_currentPort);
@@ -132,7 +132,7 @@ class AgentServerService {
     );
 
     try {
-      // 验证执行权限（Unix 系统）
+      // Verify execute permission (Unix systems)
       if (!Platform.isWindows) {
         final stat = FileStat.statSync(binaryPath);
         final mode = stat.mode;
@@ -140,7 +140,7 @@ class AgentServerService {
           await Process.run('chmod', ['+x', binaryPath]);
         }
 
-        // macOS: 移除隔离属性（quarantine + provenance），避免 Gatekeeper 阻止运行
+        // macOS: remove the quarantine attributes (quarantine + provenance) to prevent Gatekeeper from blocking the run
         if (Platform.isMacOS) {
           final xattrResult = await Process.run('xattr', ['-cr', binaryPath]);
           if (xattrResult.exitCode != 0) {
@@ -189,8 +189,8 @@ class AgentServerService {
         'DB_PATH': dbPath,
       };
 
-      // 工作目录设置为 agent_server 目录（config.json 所在目录）
-      // agent_server 会从 bin/config.json 相对路径加载配置
+      // Set the working directory to the agent_server directory (where config.json is located)
+      // agent_server loads its configuration from the relative path bin/config.json
       final workingDir = _libraryPath != null
           ? path.dirname(_libraryPath!)
           : null;
@@ -200,7 +200,7 @@ class AgentServerService {
       _logger.info('数据库路径: $dbPath');
       _logger.info('环境变量: $environment');
 
-      // 启动进程
+      // Start the process
       _serverProcess = await Process.start(
         binaryPath,
         [],
@@ -211,7 +211,7 @@ class AgentServerService {
 
       _logger.info('agent_server 进程已启动, PID: ${_serverProcess!.pid}');
 
-      // 监听进程输出，按来源分发到不同 Logger
+      // Listen to the process output and dispatch it to different Loggers by source
       _serverProcess!.stdout.transform(utf8.decoder).listen((data) {
         _routeProcessLog(data, isError: false);
       });
@@ -220,7 +220,7 @@ class AgentServerService {
         _routeProcessLog(data, isError: true);
       });
 
-      // 监听进程退出
+      // Listen for the process exit
       _serverProcess!.exitCode.then((code) {
         _logger.warning('agent_server 进程退出, exit code: $code');
         _isRunning = false;
@@ -232,7 +232,7 @@ class AgentServerService {
         );
       });
 
-      // 等待服务就绪
+      // Wait for the service to be ready
       _logger.info('等待 agent_server 就绪 (端口 $_currentPort)...');
       final ready = await _waitForServerReady(
         timeout: const Duration(seconds: 30),
@@ -285,7 +285,7 @@ class AgentServerService {
     }
   }
 
-  /// 停止服务
+  /// Stop the service
   Future<void> stopServer() async {
     if (_serverProcess != null) {
       _serverProcess!.kill(ProcessSignal.sigterm);
@@ -302,19 +302,19 @@ class AgentServerService {
     _isRunning = false;
   }
 
-  /// 健康检查
+  /// Health check
   Future<bool> healthCheck() async {
     if (!_isRunning) return false;
 
     try {
-      // Agent Server 的健康检查端点是 /api/v1/version
+      // The health check endpoint of Agent Server is /api/v1/version
       final response = await http
           .get(Uri.parse('$apiBaseUrl/api/v1/version'))
           .timeout(const Duration(seconds: 5));
 
       return response.statusCode == 200;
     } catch (e) {
-      // 尝试根路径
+      // Try the root path
       try {
         final response = await http
             .get(Uri.parse(apiBaseUrl))
@@ -326,11 +326,11 @@ class AgentServerService {
     }
   }
 
-  /// 终止占用指定端口的进程（启动前主动清理）
+  /// Terminate the process occupying the given port (proactive cleanup before starting)
   Future<void> _killProcessUsingPort(int port) async {
     try {
       if (Platform.isMacOS || Platform.isLinux) {
-        // 使用 lsof 查找占用端口的进程
+        // Use lsof to find the process occupying the port
         final result = await Process.run('lsof', ['-i', ':$port', '-t']);
         if (result.exitCode == 0) {
           final output = result.stdout.toString().trim();
@@ -387,14 +387,14 @@ class AgentServerService {
     }
   }
 
-  /// 检查端口是否可用
+  /// Check whether the port is available
   Future<bool> _checkPortAvailable() async {
-    // 检查端口是否可用（使用 0.0.0.0 与 agent_server 绑定地址一致）
+    // Check whether the port is available (use 0.0.0.0, consistent with the agent_server bind address)
     if (await _isPortAvailable(_currentPort)) {
       return true;
     }
 
-    // 端口仍被占用，再次尝试释放
+    // The port is still occupied, try to release it again
     _logger.info('端口 $_currentPort 仍被占用，再次尝试释放...');
 
     await _killProcessUsingPort(_currentPort);
@@ -403,10 +403,10 @@ class AgentServerService {
     return await _isPortAvailable(_currentPort);
   }
 
-  /// 检查端口是否可用
+  /// Check whether the port is available
   Future<bool> _isPortAvailable(int port) async {
     try {
-      // 使用 0.0.0.0 绑定，与 agent_server 一致
+      // Bind with 0.0.0.0, consistent with agent_server
       final socket = await ServerSocket.bind('0.0.0.0', port);
       await socket.close();
       return true;
@@ -415,7 +415,7 @@ class AgentServerService {
     }
   }
 
-  /// 查找占用指定端口的进程信息
+  /// Find information about the process occupying the given port
   Future<(int, String)?> _findProcessOnPort(int port) async {
     try {
       if (Platform.isMacOS || Platform.isLinux) {
@@ -471,7 +471,7 @@ class AgentServerService {
     return null;
   }
 
-  /// 查找 LiteAgent 二进制路径
+  /// Find the LiteAgent binary path
   Future<String?> _findBinaryPath() async {
     final platformInfo = _detectPlatform();
     if (platformInfo == null) {
@@ -483,7 +483,7 @@ class AgentServerService {
 
     final possiblePaths = <String>[];
 
-    // 宿主注入的查找根目录（嵌入式部署等，优先级最高）
+    // Lookup root directory injected by the host (embedded deployment, etc.; highest priority)
     if (RuntimeEnv.isBound) {
       for (final root in RuntimeEnv.binSearchPaths) {
         possiblePaths.add(
@@ -507,7 +507,7 @@ class AgentServerService {
       }
     }
 
-    // 打包后的路径
+    // Path after packaging
     final executableDir = path.dirname(Platform.resolvedExecutable);
     possiblePaths.add(
       path.join(
@@ -563,13 +563,13 @@ class AgentServerService {
       ),
     );
 
-    // 开发环境路径
+    // Development environment path
     final devBinPath = _findDevBinaryPath(binDir, platformInfo, binaryName);
     if (devBinPath != null) {
       possiblePaths.add(devBinPath);
     }
 
-    // 用户目录
+    // User directory
     final homeDir =
         Platform.environment['HOME'] ??
         Platform.environment['USERPROFILE'] ??
@@ -602,8 +602,8 @@ class AgentServerService {
     )) {
       final bundleDir = path.dirname(path.dirname(resolvedPath));
       if (!await Directory(path.join(bundleDir, 'lib')).exists()) {
-        // liteagent_server 已移除 llamadart，dart build cli 不再产出 lib 目录，
-        // 缺少 lib 属于正常 bundle，不能据此拒绝启动 agent_server。
+        // liteagent_server has removed llamadart, and `dart build cli` no longer produces a lib directory,
+        // so a missing lib is a normal bundle and must not be used as a reason to refuse starting agent_server.
         _logger.fine(
           'agent_server bundle 不含 lib 目录（无需 native library）: $bundleDir',
         );
@@ -614,13 +614,13 @@ class AgentServerService {
     return resolvedPath;
   }
 
-  /// 按优先级从候选路径中选出第一个存在的 agent_server 可执行文件
+  /// Pick the first existing agent_server executable from the candidate paths by priority
   ///
-  /// `bundle/bin/server(.exe)` 布局不再要求同级存在 `bundle/lib`：
-  /// 当前 liteagent_server 只依赖 sqlite3（Windows 回落到 winsqlite3.dll），
-  /// `dart build cli` 产出的 bundle 没有 lib 目录，构建脚本也将其视为正常。
-  /// 若在此强制要求 lib，会把新打包的 agent_server 误判为不完整而不启动，
-  /// 导致 9527 无监听、AgentKit initSession 返回 502（连接被拒绝）。
+  /// The `bundle/bin/server(.exe)` layout no longer requires a sibling `bundle/lib`:
+  /// the current liteagent_server only depends on sqlite3 (falling back to winsqlite3.dll on Windows),
+  /// the bundle produced by `dart build cli` has no lib directory, and the build script also treats this as normal.
+  /// Forcing lib here would misjudge a newly packaged agent_server as incomplete and not start it,
+  /// leaving nothing listening on 9527 and AgentKit initSession returning 502 (connection refused).
   static Future<String?> resolveBinaryFromCandidates(
     Iterable<String> candidates,
   ) async {
@@ -633,7 +633,7 @@ class AgentServerService {
     return null;
   }
 
-  /// 检测当前平台
+  /// Detect the current platform
   String? _detectPlatform() {
     String os;
     String arch;
@@ -664,7 +664,7 @@ class AgentServerService {
     return '$os-$arch';
   }
 
-  /// 查找开发环境二进制路径
+  /// Find the development environment binary path
   String? _findDevBinaryPath(
     String binDir,
     String platformInfo,
@@ -759,7 +759,7 @@ class AgentServerService {
     return null;
   }
 
-  /// 查找项目根目录
+  /// Find the project root directory
   String? _findProjectRoot(String startDir) {
     var current = Directory(startDir);
 
@@ -779,7 +779,7 @@ class AgentServerService {
     return null;
   }
 
-  /// 等待服务就绪
+  /// Wait for the service to be ready
   Future<bool> _waitForServerReady({
     Duration timeout = const Duration(seconds: 30),
   }) async {
@@ -787,7 +787,7 @@ class AgentServerService {
     var retryCount = 0;
 
     while (DateTime.now().isBefore(endTime)) {
-      // 检查进程是否还存活
+      // Check whether the process is still alive
       if (_serverProcess == null) {
         _logger.severe('agent_server 进程对象为 null，可能已崩溃');
         return false;
@@ -822,9 +822,9 @@ class AgentServerService {
   }
 
   void _routeProcessLog(String data, {required bool isError}) {
-    // 逐行路由子进程输出：正常输出记为 FINE、错误输出记为 WARNING，
-    // 供活动监视器按级别筛选（此前非调试构建会直接丢弃正常输出，
-    // 导致 liteagent / opentool / 嵌入 等分类收不到应有日志）。
+    // Route child process output line by line: normal output is logged as FINE and error output as WARNING,
+    // so the activity monitor can filter by level (previously non-debug builds dropped normal output directly,
+    // so categories such as liteagent / opentool / embedding did not receive the logs they should).
     for (final line in data.split('\n')) {
       final trimmed = line.trim();
       if (trimmed.isEmpty) continue;

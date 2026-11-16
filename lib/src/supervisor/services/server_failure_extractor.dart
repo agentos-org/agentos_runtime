@@ -1,6 +1,6 @@
 import '../../i18n/runtime_i18n.dart';
 
-/// 从模型引擎子进程的 stderr 中提取有意义的失败原因
+/// Extract a meaningful failure reason from the stderr of the model engine child process
 class ServerFailureExtractor {
   static const int maxStderrLines = 80;
   static const int maxReasonLength = 500;
@@ -44,7 +44,7 @@ class ServerFailureExtractor {
     RegExp(r'OutOfMemory', caseSensitive: false),
   ];
 
-  /// 服务启动成功但运行时必然失败的致命错误模式
+  /// Fatal error patterns where the service starts successfully but is bound to fail at runtime
   static final _criticalGpuErrorPatterns = [
     RegExp(r'backend is in error state', caseSensitive: false),
     RegExp(r'kIOGPUCommandBufferCallbackErrorOutOfMemory', caseSensitive: false),
@@ -52,7 +52,7 @@ class ServerFailureExtractor {
     RegExp(r'ggml_metal_graph_compute.*error', caseSensitive: false),
   ];
 
-  /// 从 stderr 缓冲行中提取核心错误原因
+  /// Extract the core error reason from the stderr buffer lines
   static String? extract(List<String> stderrLines) {
     if (stderrLines.isEmpty) return null;
 
@@ -61,7 +61,7 @@ class ServerFailureExtractor {
       allLines.addAll(chunk.split('\n'));
     }
 
-    // 优先：按关键字匹配错误行
+    // Preferred: match error lines by keyword
     final errorLines = <String>[];
     for (final line in allLines) {
       final trimmed = line.trim();
@@ -76,13 +76,13 @@ class ServerFailureExtractor {
 
     String reason;
     if (errorLines.isNotEmpty) {
-      // 取最后 5 行关键错误
+      // Take the last 5 key error lines
       final relevant = errorLines.length > 5
           ? errorLines.sublist(errorLines.length - 5)
           : errorLines;
       reason = relevant.join('\n');
     } else {
-      // 回退：取最后 8 行非空且非噪音 stderr
+      // Fallback: take the last 8 non-empty, non-noise stderr lines
       final nonNoiseLines = allLines.where((line) {
         final trimmed = line.trim();
         if (trimmed.isEmpty) return false;
@@ -107,7 +107,7 @@ class ServerFailureExtractor {
     return reason.isEmpty ? null : reason;
   }
 
-  /// 判断错误原因是否与内存/上下文大小相关
+  /// Decide whether the error reason is related to memory/context size
   static bool looksLikeContextSizeIssue(String reason) {
     for (final pattern in _memoryIssuePatterns) {
       if (pattern.hasMatch(reason)) return true;
@@ -115,8 +115,8 @@ class ServerFailureExtractor {
     return false;
   }
 
-  /// 为错误原因生成用户友好提示
-  /// 如果是内存相关错误，直接返回用户友好提示替代原始 stderr 细节
+  /// Generate a user-friendly hint for the error reason
+  /// If it is a memory-related error, return the user-friendly hint directly in place of the raw stderr details
   static String augmentWithUserHint(String reason) {
     if (looksLikeContextSizeIssue(reason)) {
       return 'contextSizeTooLargeHint'.tr;
@@ -124,11 +124,11 @@ class ServerFailureExtractor {
     return reason;
   }
 
-  /// 检测 stderr 中是否包含致命 GPU 错误
+  /// Detect whether stderr contains a fatal GPU error
   /// 
-  /// llama-server 在 GPU OOM 时可能不会退出，health check 仍返回 200，
-  /// 但 GPU backend 已损坏，推理必然失败。此方法用于在 health check 通过后
-  /// 二次检查是否为"伪成功"。
+  /// llama-server may not exit on a GPU OOM, and the health check still returns 200,
+  /// but the GPU backend is already broken and inference is bound to fail. This method is used to double check after the health check passes
+  /// whether it is a "fake success".
   static bool hasCriticalGpuErrors(List<String> stderrLines) {
     for (final chunk in stderrLines) {
       for (final pattern in _criticalGpuErrorPatterns) {

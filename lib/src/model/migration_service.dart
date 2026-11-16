@@ -6,7 +6,7 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 import '../logging/app_logger.dart';
 
-/// 迁移阶段
+/// Migration phase
 enum MigrationPhase {
   idle,
   preparing,
@@ -18,7 +18,7 @@ enum MigrationPhase {
   failed,
 }
 
-/// 迁移状态（持久化到磁盘用于崩溃恢复）
+/// Migration state (persisted to disk for crash recovery)
 class MigrationState {
   final String sourceDir;
   final String targetDir;
@@ -64,7 +64,7 @@ class MigrationState {
   }
 }
 
-/// 前置检查结果
+/// Pre-check result
 class PreMigrationCheckResult {
   final bool success;
   final String? errorKey;
@@ -74,13 +74,13 @@ class PreMigrationCheckResult {
   PreMigrationCheckResult.fail(this.errorKey, [this.errorParams = const {}]) : success = false;
 }
 
-/// 迁移失败原因（供 UI 展示具体原因，原始错误仅用于日志排查）
+/// Reason for a migration failure (for the UI to show the specific reason; the raw error is only for log troubleshooting)
 class MigrationFailure {
-  /// i18n key，调用方用 [errorParams] 做占位符替换
+  /// i18n key; the caller substitutes placeholders with [errorParams]
   final String errorKey;
   final Map<String, String> errorParams;
 
-  /// 原始错误信息（不直接展示给用户）
+  /// Raw error message (not shown directly to users)
   final String? detail;
 
   const MigrationFailure(
@@ -93,7 +93,7 @@ class MigrationFailure {
   String toString() => 'MigrationFailure($errorKey, $errorParams, $detail)';
 }
 
-/// 迁移进度回调数据
+/// Migration progress callback data
 class MigrationProgress {
   final MigrationPhase phase;
   final double progress;
@@ -114,10 +114,10 @@ class MigrationProgress {
   });
 }
 
-/// 模型缓存目录迁移服务
+/// Model cache directory migration service
 ///
-/// 负责在源目录和目标目录之间迁移模型文件，
-/// 支持进度跟踪、崩溃恢复和回滚。
+/// Responsible for migrating model files between the source and target directories,
+/// with progress tracking, crash recovery and rollback.
 class MigrationService {
   static final Logger _logger = AppLogger.getLogger('MigrationService');
 
@@ -129,29 +129,29 @@ class MigrationService {
 
   bool _cancelRequested = false;
 
-  /// 最近一次 [migrate] 失败的原因（成功、取消或尚未迁移时为 null）
+  /// Reason for the most recent [migrate] failure (null when it succeeded, was cancelled or has not been migrated yet)
   MigrationFailure? _lastFailure;
   MigrationFailure? get lastFailure => _lastFailure;
 
-  /// 目标磁盘需要预留的余量，避免把磁盘刚好写满
+  /// Margin to reserve on the target disk, to avoid filling the disk exactly
   static const int _spaceReserveBytes = 256 * 1024 * 1024;
 
-  /// 复制时每次读写的块大小（内存占用上限，同时也是进度回调的粒度）
+  /// Block size of each read/write during copying (the upper bound of memory usage, and also the granularity of progress callbacks)
   static const int _copyChunkBytes = 4 * 1024 * 1024;
 
-  /// 查询目录所在磁盘的剩余空间（字节），返回 null 表示无法获取。
+  /// Query the free space (bytes) of the disk containing the directory; returns null when it cannot be obtained.
   ///
-  /// 仅供测试替换，生产环境使用 [queryAvailableDiskSpace]。
+  /// Only replaced in tests; production uses [queryAvailableDiskSpace].
   Future<int?> Function(String dirPath) diskSpaceProvider = queryAvailableDiskSpace;
 
-  /// 迁移状态文件路径覆盖，仅供测试使用，避免污染真实的 ~/.agentos。
+  /// Migration state file path override, for tests only, to avoid polluting the real ~/.agentos.
   String? statePathOverride;
 
   final StreamController<MigrationProgress> _progressController =
       StreamController<MigrationProgress>.broadcast();
   Stream<MigrationProgress> get progressStream => _progressController.stream;
 
-  /// 获取迁移状态文件路径（存储在 ~/.agentos/ 下，不随模型目录变化）
+  /// Get the migration state file path (stored under ~/.agentos/, not changing with the model directory)
   Future<String> _getMigrationStatePath() async {
     final override = statePathOverride;
     if (override != null) return override;
@@ -161,41 +161,41 @@ class MigrationService {
     return path.join(homeDir, '.agentos', 'migration_state.json');
   }
 
-  /// 前置检查
+  /// Pre-check
   Future<PreMigrationCheckResult> preCheck({
     required String sourceDir,
     required String targetDir,
     required bool hasActiveDownloads,
     required bool hasRunningModels,
   }) async {
-    // 1. 路径合法性
+    // 1. path validity
     if (targetDir.trim().isEmpty) {
       return PreMigrationCheckResult.fail('migrationTargetEmpty');
     }
 
-    // 2. 源和目标不能相同
+    // 2. source and target must differ
     final resolvedSource = await _resolvePath(sourceDir);
     final resolvedTarget = await _resolvePath(targetDir);
     if (resolvedSource == resolvedTarget) {
       return PreMigrationCheckResult.fail('migrationSameDir');
     }
 
-    // 3. 目标不能是源的子目录
+    // 3. the target must not be a subdirectory of the source
     if (resolvedTarget.startsWith(resolvedSource + Platform.pathSeparator)) {
       return PreMigrationCheckResult.fail('migrationTargetIsSubDir');
     }
 
-    // 4. 无活跃下载
+    // 4. no active downloads
     if (hasActiveDownloads) {
       return PreMigrationCheckResult.fail('migrationHasActiveDownloads');
     }
 
-    // 5. 无运行中模型
+    // 5. no running models
     if (hasRunningModels) {
       return PreMigrationCheckResult.fail('migrationHasRunningModels');
     }
 
-    // 6. 目标目录可写性
+    // 6. the target directory is writable
     try {
       final dir = Directory(targetDir);
       if (!await dir.exists()) {
@@ -208,12 +208,12 @@ class MigrationService {
       return PreMigrationCheckResult.fail('migrationTargetNotWritable');
     }
 
-    // 7. 磁盘空间检查
+    // 7. disk space check
     //
-    // 大模型迁移要复制几十 GB，若目标磁盘空间不足，不提前拦截的话会白白复制很久
-    // 才在中途 ENOSPC 失败并整体回滚。这里按「源文件总大小 - 目标目录中将被覆盖的
-    // 同名文件大小 + 余量」与目标磁盘剩余空间比较；查询不到剩余空间时跳过，
-    // 退化为复制过程中对 ENOSPC 的捕获。
+    // Migrating large models means copying tens of GB; if the target disk lacks space and it is not intercepted up front, it would copy for a long time in vain
+    // and then fail midway with ENOSPC and roll everything back. Here "total source file size - size of same-named files in the target directory that will be overwritten
+    // + margin" is compared with the free space of the target disk; when the free space cannot be queried it is skipped,
+    // degrading to catching ENOSPC during the copy.
     final files = await _listModelFiles(sourceDir);
     final totalBytes = await _calculateTotalSize(files);
     if (totalBytes > 0) {
@@ -238,10 +238,10 @@ class MigrationService {
     return PreMigrationCheckResult.ok();
   }
 
-  /// 查询目录所在磁盘的剩余空间（字节），无法获取时返回 null。
+  /// Query the free space (bytes) of the disk containing the directory; returns null when it cannot be obtained.
   ///
-  /// dart:io 没有直接的 API：macOS / Linux 解析 `df -Pk`，Windows 通过 PowerShell
-  /// 读取盘符剩余空间（UNC 等无盘符路径暂不支持，返回 null）。
+  /// dart:io has no direct API: macOS / Linux parse `df -Pk`, and Windows reads the free space of the drive letter through PowerShell
+  /// (paths without a drive letter, such as UNC, are not supported yet and return null).
   static Future<int?> queryAvailableDiskSpace(String dirPath) async {
     try {
       if (Platform.isWindows) {
@@ -268,10 +268,10 @@ class MigrationService {
     }
   }
 
-  /// 解析 `df -Pk` / `df -k` 输出中的 Available 列（返回字节数）。
+  /// Parse the Available column of the `df -Pk` / `df -k` output (returns bytes).
   ///
-  /// 文件系统名与挂载点都可能含空格（如 `/Volumes/My Disk`），所以不能按空格切分，
-  /// 而是匹配「三个数字 + 百分比」这段固定结构。
+  /// Both the file system name and the mount point may contain spaces (such as `/Volumes/My Disk`), so it cannot be split on spaces,
+  /// and instead the fixed structure "three numbers + a percentage" is matched.
   static int? parseDfAvailableBytes(String stdout) {
     final row = RegExp(r'^(.+?)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%\s+(.+)$');
     for (final line in stdout.split('\n')) {
@@ -284,8 +284,8 @@ class MigrationService {
     return null;
   }
 
-  /// 判断是否为「磁盘空间已满」类错误（macOS/Linux 的 ENOSPC=28，
-  /// Windows 的 ERROR_HANDLE_DISK_FULL=39 / ERROR_DISK_FULL=112）。
+  /// Decide whether this is a "disk full" type of error (ENOSPC=28 on macOS/Linux,
+  /// ERROR_HANDLE_DISK_FULL=39 / ERROR_DISK_FULL=112 on Windows).
   static bool isNoSpaceError(Object error) {
     if (error is! FileSystemException) return false;
     final osError = error.osError;
@@ -299,7 +299,7 @@ class MigrationService {
         message.contains('not enough space on the disk');
   }
 
-  /// 目标目录中与待迁移文件同名的已有文件总大小（这些文件会被覆盖，空间可复用）
+  /// Total size of existing files in the target directory with the same name as the files to migrate (they will be overwritten, so the space can be reused)
   Future<int> _sizeOfExistingTargetFiles(List<File> files, String targetDir) async {
     int total = 0;
     for (final file in files) {
@@ -311,7 +311,7 @@ class MigrationService {
     return total;
   }
 
-  /// 执行迁移
+  /// Perform the migration
   Future<bool> migrate({
     required String sourceDir,
     required String targetDir,
@@ -322,11 +322,11 @@ class MigrationService {
     _lastFailure = null;
 
     try {
-      // Phase 1: 准备
+      // Phase 1: prepare
       _emitProgress(MigrationPhase.preparing);
       final files = await _listModelFiles(sourceDir);
       if (files.isEmpty) {
-        // 源目录无文件，直接成功
+        // The source directory has no files, succeed directly
         _emitProgress(MigrationPhase.completed, progress: 1.0);
         return true;
       }
@@ -344,13 +344,13 @@ class MigrationService {
         totalFiles: fileNames,
       ));
 
-      // 确保目标目录存在
+      // Make sure the target directory exists
       final targetDirObj = Directory(targetDir);
       if (!await targetDirObj.exists()) {
         await targetDirObj.create(recursive: true);
       }
 
-      // Phase 2: 复制
+      // Phase 2: copy
       int copiedBytes = 0;
       final completedFiles = <String>[];
 
@@ -404,11 +404,11 @@ class MigrationService {
           ));
         } catch (e) {
           _logger.severe('复制文件失败: $fileName', e);
-          // _copyFileWithProgress 已负责删除当前不完整文件
-          // 回滚此前已完整复制到目标的文件
+          // _copyFileWithProgress already deletes the current incomplete file
+          // Roll back the files that had been completely copied to the target before
           await _rollback(targetDir, completedFiles);
           if (isNoSpaceError(e)) {
-            // 回滚后再查一次剩余空间写进日志，便于排查「预检通过却写满」的情况
+            // After the rollback, query the free space once more and write it to the log, to help troubleshoot "pre-check passed but the disk filled up"
             final available = await diskSpaceProvider(targetDir);
             _logger.severe(
               '目标磁盘空间已满，迁移已回滚: 已完整复制 ${completedFiles.length}/${files.length} 个文件, '
@@ -439,7 +439,7 @@ class MigrationService {
         }
       }
 
-      // Phase 3: 验证
+      // Phase 3: verify
       _emitProgress(MigrationPhase.verifying, progress: 0.9);
       await _saveMigrationState(MigrationState(
         sourceDir: sourceDir,
@@ -474,7 +474,7 @@ class MigrationService {
         }
       }
 
-      // Phase 4: 切换（由调用方在此返回后执行设置更新）
+      // Phase 4: switch (the caller updates the settings after this returns)
       _emitProgress(MigrationPhase.switching, progress: 0.95);
       await _saveMigrationState(MigrationState(
         sourceDir: sourceDir,
@@ -484,7 +484,7 @@ class MigrationService {
         totalFiles: fileNames,
       ));
 
-      // Phase 5: 清理源文件
+      // Phase 5: clean up the source files
       _emitProgress(MigrationPhase.cleaning, progress: 0.97);
       await _saveMigrationState(MigrationState(
         sourceDir: sourceDir,
@@ -505,7 +505,7 @@ class MigrationService {
         }
       }
 
-      // 完成
+      // Done
       _emitProgress(MigrationPhase.completed, progress: 1.0);
       await _removeMigrationState();
       _logger.info('迁移完成: ${completedFiles.length} 个文件, ${_formatBytes(totalBytes)}');
@@ -519,15 +519,15 @@ class MigrationService {
     }
   }
 
-  /// 取消正在进行的迁移
+  /// Cancel the migration in progress
   void cancelMigration() {
     _cancelRequested = true;
   }
 
-  /// 检查并恢复未完成的迁移
+  /// Check and recover an unfinished migration
   ///
-  /// 返回 [sourceDir, targetDir] 如果有未完成的迁移需要处理，否则返回 null。
-  /// 调用方根据返回的 phase 决定是回滚还是继续。
+  /// Returns [sourceDir, targetDir] if an unfinished migration needs handling, otherwise null.
+  /// The caller decides whether to roll back or continue based on the returned phase.
   Future<MigrationState?> checkPendingMigration() async {
     try {
       final statePath = await _getMigrationStatePath();
@@ -553,14 +553,14 @@ class MigrationService {
     }
   }
 
-  /// 根据崩溃恢复状态执行恢复
+  /// Perform recovery according to the crash recovery state
   Future<void> recoverFromCrash(MigrationState state) async {
     _logger.info('检测到未完成的迁移 (phase: ${state.phase})，执行恢复...');
 
     switch (state.phase) {
       case MigrationPhase.copying:
       case MigrationPhase.failed:
-        // 复制阶段崩溃 → 回滚已完成的文件，并清理可能存在的不完整文件
+        // Crashed in the copy phase -> roll back the completed files and clean up any incomplete file that may exist
         _logger.info('回滚：删除目标目录已复制的文件');
         await _rollback(state.targetDir, state.completedFiles);
         await _cleanupIncompleteFiles(state.targetDir, state.totalFiles, state.completedFiles);
@@ -568,7 +568,7 @@ class MigrationService {
         break;
 
       case MigrationPhase.verifying:
-        // 验证阶段崩溃 → 重新验证，通过则继续，否则回滚
+        // Crashed in the verify phase -> verify again; continue if it passes, otherwise roll back
         _logger.info('重新验证已复制的文件');
         bool allValid = true;
         for (final fileName in state.completedFiles) {
@@ -590,12 +590,12 @@ class MigrationService {
         break;
 
       case MigrationPhase.switching:
-        // 已验证通过但未完成切换 → 切换已可安全完成，由调用方处理
-        // 保留状态文件让调用方判断
+        // Verified but the switch was not completed -> the switch can now be completed safely, handled by the caller
+        // Keep the state file so the caller can decide
         break;
 
       case MigrationPhase.cleaning:
-        // 已切换成功但清理未完成 → 继续清理
+        // The switch succeeded but the cleanup was not completed -> continue the cleanup
         _logger.info('继续清理源目录文件');
         for (final fileName in state.completedFiles) {
           try {
@@ -616,7 +616,7 @@ class MigrationService {
     }
   }
 
-  // ===== 内部方法 =====
+  // ===== Internal methods =====
 
   void _emitProgress(
     MigrationPhase phase, {
@@ -638,9 +638,9 @@ class MigrationService {
     ));
   }
 
-  /// 列出目录中的所有模型和元数据文件
+  /// List all model and metadata files in the directory
   ///
-  /// 排除 macOS Apple Double 资源分支文件（._ 前缀）和 .DS_Store。
+  /// Excludes macOS Apple Double resource fork files (._ prefix) and .DS_Store.
   Future<List<File>> _listModelFiles(String dirPath) async {
     final dir = Directory(dirPath);
     if (!await dir.exists()) return [];
@@ -656,15 +656,15 @@ class MigrationService {
     return files;
   }
 
-  /// 分块复制文件（支持大文件、进度回调）
+  /// Copy a file in chunks (supports large files and progress callbacks)
   ///
-  /// 使用 [RandomAccessFile] 逐块「读 → 等待写完」，而不是 `openWrite()` 的 IOSink：
-  /// - IOSink.add 不会等待写入完成，源盘（内置 SSD）读得比目标盘（外置盘）写得快时，
-  ///   数据会无界堆积在内存里（模型文件动辄 20GB+），进度也只是「已读取」而非「已写入」；
-  /// - IOSink 的写入错误（磁盘写满、外置盘被拔出等）在没有 pending 的 flush/close 时会变成
-  ///   未捕获的 zone 错误，之后的 flush() 可能永远不返回，迁移会卡死而不是报错。
+  /// Uses [RandomAccessFile] to go block by block "read -> wait until written", rather than the IOSink of `openWrite()`:
+  /// - IOSink.add does not wait for the write to complete; when the source disk (built-in SSD) reads faster than the target disk (external drive) writes,
+  ///   data piles up in memory without bound (model files are often 20GB+), and the progress only means "read" rather than "written";
+  /// - write errors of an IOSink (disk full, external drive unplugged, etc.) become uncaught zone errors when there is no pending flush/close,
+  ///   after which flush() may never return, so the migration hangs instead of reporting an error.
   ///
-  /// 写入异常或取消时自动删除不完整的目标文件；写入错误会直接从这里抛出。
+  /// On a write exception or cancellation the incomplete target file is deleted automatically; write errors are thrown directly from here.
   Future<void> _copyFileWithProgress(
     File source,
     File target, {
@@ -688,13 +688,13 @@ class MigrationService {
         copied += read;
         onProgress?.call(copied);
       }
-      // 落盘：延迟分配的文件系统可能到这一步才报告磁盘写满
+      // Flush to disk: a file system with delayed allocation may only report a full disk at this step
       await output.flush();
       completed = true;
     } finally {
       await _closeQuietly(input);
       await _closeQuietly(output);
-      // 取消或失败：不留下不完整的目标文件
+      // Cancelled or failed: do not leave an incomplete target file behind
       if (!completed) await _deleteIfExists(target);
     }
   }
@@ -714,9 +714,9 @@ class MigrationService {
     }
   }
 
-  /// 清理目标目录中不在 completedFiles 但属于 totalFiles 的不完整文件
+  /// Clean up incomplete files in the target directory that are not in completedFiles but belong to totalFiles
   ///
-  /// 崩溃时正在写入的文件只记录在 totalFiles 中，不在 completedFiles 中。
+  /// The file being written at the time of a crash is only recorded in totalFiles, not in completedFiles.
   Future<void> _cleanupIncompleteFiles(
     String targetDir,
     List<String> totalFiles,
@@ -737,7 +737,7 @@ class MigrationService {
     }
   }
 
-  /// 回滚：删除目标目录中已复制的文件
+  /// Roll back: delete the files already copied in the target directory
   Future<void> _rollback(String targetDir, List<String> completedFiles) async {
     for (final fileName in completedFiles) {
       try {

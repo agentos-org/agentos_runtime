@@ -1,8 +1,8 @@
-/// agentos-kernel 公共 API 转发入口
+/// Entry point re-exporting the public API of agentos-kernel
 ///
-/// 供宿主（agentos_desktop / agentos_embedding）使用，使宿主无需直接依赖
-/// agentos-kernel 包。kernel 的 barrel 只导出 KernelService /
-/// KernelAdminService 门面与各模块 model，整包转发是安全的。
+/// For use by hosts (agentos_desktop / agentos_embedding), so hosts do not need to depend on the
+/// the agentos-kernel package. The kernel barrel only exports the KernelService /
+/// KernelAdminService facades and the models of each module, so re-exporting the whole package is safe.
 library;
 
 export 'package:agentos_kernel/agentos_kernel.dart';

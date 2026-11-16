@@ -5,7 +5,7 @@ import 'package:agentos_api/agentos_api.dart';
 import 'package:agentos_runtime/src/nearby/peer_discovery_service.dart';
 import 'package:test/test.dart';
 
-/// 构造一个发现通告报文。
+/// Construct a discovery announcement packet.
 List<int> _announce({
   String fingerprint = 'peer-fingerprint',
   String alias = 'ubuntu-linux-2404',
@@ -29,7 +29,7 @@ List<int> _announce({
 }
 
 void main() {
-  // Mac 的局域网地址与 Parallels 共享网络（bridge100）地址。
+  // The Mac's LAN address and the Parallels shared network (bridge100) address.
   const macLan = '192.168.201.87';
   const macBridge = '10.211.55.2';
   const vmAddress = '10.211.55.5';
@@ -75,11 +75,11 @@ void main() {
     });
 
     test('来源是本机地址的通告被丢弃（虚拟机组播被 NAT 伪装成宿主机地址）', () {
-      // Parallels 把虚拟机的组播转发到局域网，来源被改写为 Mac 的 en0 地址。
+      // Parallels forwards the VM's multicast to the LAN, and the source is rewritten to the Mac's en0 address.
       service.handleAnnouncePacket(_announce(), macLan);
       expect(service.discoveredPeers, isEmpty);
 
-      // 即使通告没有携带 addresses（旧版本对端），也同样丢弃。
+      // It is discarded even when the announcement carries no addresses (an old-version peer).
       service.handleAnnouncePacket(_announce(addresses: null), macBridge);
       expect(service.discoveredPeers, isEmpty);
     });
@@ -102,7 +102,7 @@ void main() {
     });
 
     test('通告列出对端地址时，来源不在其中则判定为被改写并丢弃', () {
-      // 第三台局域网设备看到的是被 NAT 伪装成 Mac 局域网地址的副本。
+      // A third LAN device sees a copy that was NAT-masqueraded as the Mac's LAN address.
       service.handleAnnouncePacket(
         _announce(addresses: [vmAddress, '172.17.0.1']),
         '192.168.201.196',
@@ -122,7 +122,7 @@ void main() {
       service.handleAnnouncePacket(_announce(), '192.168.201.196');
       expect(service.discoveredPeers.single.host, '192.168.201.196');
 
-      // 空列表同样不做限制。
+      // An empty list likewise imposes no restriction.
       service.handleAnnouncePacket(
         _announce(fingerprint: 'other', addresses: const []),
         '192.168.201.200',
@@ -186,7 +186,7 @@ void main() {
       service.handleAnnouncePacket(data, vmAddress);
       expect(service.discoveredPeers.single.host, vmAddress);
 
-      // 同一份通告被 NAT 伪装成 Mac 的地址时，不应出现新的对端。
+      // When the same announcement is NAT-masqueraded as the Mac's address, no new peer should appear.
       final other = PeerDiscoveryService(
         deviceFingerprint: 'self-2',
         deviceDisplayName: 'third',
@@ -201,11 +201,11 @@ void main() {
   group('参与发现的网卡', () {
     test('虚拟机宿主侧网络需要参与发现', () {
       for (final name in [
-        'bridge100', // Parallels / UTM 共享网络（macOS）
+        'bridge100', // Parallels / UTM shared network (macOS)
         'bridge101',
         'vmnet8', // VMware
         'vmnet1',
-        'vboxnet0', // VirtualBox 仅主机网络
+        'vboxnet0', // VirtualBox host-only network
         'virbr0', // libvirt
       ]) {
         expect(

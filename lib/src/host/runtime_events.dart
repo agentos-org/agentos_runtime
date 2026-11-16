@@ -1,14 +1,14 @@
-/// AgentOS Runtime 事件定义
+/// AgentOS Runtime event definitions
 library;
 
-/// 通知级别
+/// Notification level
 enum RuntimeNotificationLevel { info, success, warning, error }
 
-/// 宿主通知
+/// Host notification
 ///
-/// runtime 内部不直接弹 UI，统一通过该结构上抛给宿主。
-/// [titleKey] / [messageKey] 为 i18n key（desktop 用 GetX 翻译，
-/// embedding 直接记录原始 key 或英文回退）。
+/// The runtime never pops up UI itself; everything is passed up to the host through this structure.
+/// [titleKey] / [messageKey] are i18n keys (desktop translates them with GetX,
+/// embedding records the raw key or an English fallback directly).
 class RuntimeNotification {
   final RuntimeNotificationLevel level;
   final String titleKey;
@@ -28,30 +28,30 @@ class RuntimeNotification {
       '${params != null ? ", $params" : ""})';
 }
 
-/// runtime 事件类型
+/// Runtime event types
 enum RuntimeEventType {
-  /// 启动进度
+  /// Startup progress
   bootProgress,
 
-  /// 端口冲突（desktop 弹窗处理，embedding 记录日志/退出）
+  /// Port conflict (desktop shows a dialog, embedding logs/exits)
   portConflict,
 
-  /// 通知透传
+  /// Notification pass-through
   notification,
 
-  /// 致命错误
+  /// Fatal error
   fatalError,
 }
 
-/// runtime 事件
+/// Runtime event
 class RuntimeEvent {
   final RuntimeEventType type;
   final String message;
 
-  /// portConflict 事件携带端口
+  /// A portConflict event carries the port
   final int? port;
 
-  /// notification 事件携带通知体
+  /// A notification event carries the notification body
   final RuntimeNotification? notification;
 
   const RuntimeEvent({

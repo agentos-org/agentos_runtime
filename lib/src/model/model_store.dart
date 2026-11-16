@@ -10,7 +10,7 @@ import '../supervisor/services/tts_service.dart';
 import '../supervisor/services/whisper_service.dart';
 import 'model_repository.dart';
 
-/// 模型启动结果
+/// Model start result
 class ModelStartResult {
   final bool success;
   final String? error;
@@ -19,10 +19,10 @@ class ModelStartResult {
   const ModelStartResult({required this.success, this.error, this.port});
 }
 
-/// 受管模型摘要（headless，无 UI 状态）
+/// Managed model summary (headless, no UI state)
 ///
-/// 由内置模型清单 + 本地下载状态 + 导入元数据 + 运行实例合成，
-/// 供嵌入式 AdminServer / 任何无 UI 宿主使用。
+/// Composed from the built-in model manifest + local download state + imported metadata + running instances,
+/// for the embedded AdminServer / any host without a UI.
 class ManagedModelSummary {
   final String id;
   final String name;
@@ -83,7 +83,7 @@ class ManagedModelSummary {
       };
 }
 
-/// 模型下载进度事件
+/// Model download progress event
 class ModelDownloadEvent {
   final String modelId;
   final double progress;
@@ -105,15 +105,15 @@ class ModelDownloadEvent {
       };
 }
 
-/// 模型业务门面（纯 Dart）
+/// Model business facade (pure Dart)
 ///
-/// 原 agentos_desktop ModelManagerController 中与 UI 无关的业务能力下沉：
-/// - 本地模型：列表 / 下载 / 暂停 / 继续 / 取消 / 删除 / 启动 / 停止 / 自动运行
-/// - 远端模型：平台缓存 + 自定义 CRUD（Hive 持久化）
-/// - 设置：自动运行开关 / 上次运行模型列表
+/// UI-independent business capabilities of the original agentos_desktop ModelManagerController, moved down:
+/// - local models: list / download / pause / resume / cancel / delete / start / stop / auto-run
+/// - remote models: platform cache + custom CRUD (Hive persistence)
+/// - settings: auto-run switch / list of last-run models
 ///
-/// desktop 的 ModelManagerController 继续提供 UI 状态绑定，并在远端模型
-/// 变更时调用本类同步；embedding 的 AdminServer 直接调用本类。
+/// The desktop ModelManagerController keeps providing the UI state binding and calls this class to sync
+/// when remote models change; the embedding AdminServer calls this class directly.
 class ModelStore {
   static final Logger _logger = AppLogger.modelManager;
 
@@ -131,30 +131,30 @@ class ModelStore {
   List<RemoteModelRecord> _customRemoteModels = const [];
   bool _remoteLoaded = false;
 
-  /// Gateway 注入的 Kernel 服务配置同步入口。
+  /// Entry point for the Kernel service configuration sync injected by the Gateway.
   ///
-  /// 本地 embedding 启停会显式等待它，避免操作完成后 Kernel 仍指向
-  /// 已停止的本地端口。Gateway 停止时会清除此回调。
+  /// Starting and stopping the local embedding explicitly awaits it, so that after the operation completes the Kernel
+  /// does not still point at a stopped local port. This callback is cleared when the Gateway stops.
   Future<void> Function(String source)? kernelServicesSync;
 
-  /// 远端模型变更通知（GatewayHost 订阅以同步 kernel）
+  /// Remote model change notification (GatewayHost subscribes to sync the kernel)
   Stream<void> get remoteModelsChanged => _remoteModelsChangedController.stream;
 
-  /// 下载进度事件流（AdminServer SSE 使用）
+  /// Download progress event stream (used by AdminServer SSE)
   Stream<ModelDownloadEvent> get downloadEvents =>
       _downloadEventsController.stream;
 
   // ===========================================================================
-  // 远端模型（平台 + 自定义）
+  // Remote models (platform + custom)
   // ===========================================================================
 
-  /// 平台远端模型（带 isDisabled 偏好）
+  /// Platform remote models (with the isDisabled preference)
   List<RemoteModelRecord> get platformRemoteModels {
     _ensureRemoteLoaded();
     return _platformRemoteModels;
   }
 
-  /// 自定义远端模型
+  /// Custom remote models
   List<RemoteModelRecord> get customRemoteModels {
     _ensureRemoteLoaded();
     return _customRemoteModels;
@@ -166,7 +166,7 @@ class ModelStore {
     reloadRemoteModelsFromStorage();
   }
 
-  /// 从 Hive 重新加载远端模型（平台缓存 + 自定义）
+  /// Reload remote models from Hive (platform cache + custom)
   void reloadRemoteModelsFromStorage() {
     try {
       _platformRemoteModels =
@@ -179,9 +179,9 @@ class ModelStore {
     }
   }
 
-  /// 由宿主同步平台远端模型（desktop 登录拉取后调用；登出传空列表）
+  /// Platform remote models synced by the host (called after the desktop login fetch; pass an empty list on logout)
   ///
-  /// [persist] 为 true 时同时写入 Hive 缓存。
+  /// When [persist] is true, also writes to the Hive cache.
   Future<void> setPlatformRemoteModels(
     List<RemoteModelRecord> models, {
     bool persist = true,
@@ -200,7 +200,7 @@ class ModelStore {
     _notifyRemoteModelsChanged();
   }
 
-  /// 清空平台远端模型内存列表（不删缓存，保留 isDisabled 偏好）
+  /// Clear the in-memory list of platform remote models (the cache is kept, preserving the isDisabled preference)
   void clearPlatformRemoteModels() {
     _platformRemoteModels = const [];
     _remoteLoaded = true;
@@ -214,7 +214,7 @@ class ModelStore {
     await box.putAll({for (final m in _customRemoteModels) m.id: m});
   }
 
-  /// 由宿主整体同步自定义远端模型（desktop 控制器变更后调用）
+  /// Custom remote models synced as a whole by the host (called after the desktop controller changes them)
   Future<void> setCustomRemoteModels(List<RemoteModelRecord> models) async {
     _customRemoteModels = List.unmodifiable(models);
     _remoteLoaded = true;
@@ -222,7 +222,7 @@ class ModelStore {
     _notifyRemoteModelsChanged();
   }
 
-  /// 新增自定义远端模型
+  /// Add a custom remote model
   Future<void> addCustomRemoteModel(RemoteModelRecord model) async {
     _ensureRemoteLoaded();
     _customRemoteModels = [..._customRemoteModels, model];
@@ -230,7 +230,7 @@ class ModelStore {
     _notifyRemoteModelsChanged();
   }
 
-  /// 更新自定义远端模型
+  /// Update a custom remote model
   Future<bool> updateCustomRemoteModel(
       String id, RemoteModelRecord updated) async {
     _ensureRemoteLoaded();
@@ -244,7 +244,7 @@ class ModelStore {
     return true;
   }
 
-  /// 删除自定义远端模型
+  /// Delete a custom remote model
   Future<bool> deleteCustomRemoteModel(String id) async {
     _ensureRemoteLoaded();
     final list = [..._customRemoteModels];
@@ -257,7 +257,7 @@ class ModelStore {
     return true;
   }
 
-  /// 切换自定义远端模型禁用状态
+  /// Toggle the disabled state of a custom remote model
   Future<bool> toggleCustomRemoteModelDisabled(String id) async {
     _ensureRemoteLoaded();
     final list = [..._customRemoteModels];
@@ -294,7 +294,7 @@ class ModelStore {
   }
 
   // ===========================================================================
-  // 第三方应用模型
+  // Third-party app models
   // ===========================================================================
 
   List<AppModelRecord> _appModels = const [];
@@ -342,7 +342,7 @@ class ModelStore {
     if (changed) _notifyRemoteModelsChanged();
   }
 
-  /// 第三方应用注册的模型列表
+  /// List of models registered by third-party apps
   List<AppModelRecord> get appModels {
     _ensureAppModelsLoaded();
     return _appModels;
@@ -354,7 +354,7 @@ class ModelStore {
     reloadAppModelsFromStorage();
   }
 
-  /// 从 Hive 重新加载应用模型
+  /// Reload app models from Hive
   void reloadAppModelsFromStorage() {
     try {
       _appModels =
@@ -369,11 +369,11 @@ class ModelStore {
     if (!HiveStorage.isInitialized) return;
     final box = HiveStorage.appModelsBox;
     await box.clear();
-    // 主键是 hashid（AppModelRecord.id）。
+    // The primary key is the hashid (AppModelRecord.id).
     await box.putAll({for (final m in _appModels) m.id: m});
   }
 
-  /// 由宿主整体同步应用模型
+  /// App models synced as a whole by the host
   Future<void> setAppModels(List<AppModelRecord> models) async {
     _appModels = List.unmodifiable(models);
     _appModelsLoaded = true;
@@ -381,7 +381,7 @@ class ModelStore {
     _notifyRemoteModelsChanged();
   }
 
-  /// 新增应用模型
+  /// Add an app model
   Future<void> addAppModel(AppModelRecord model) async {
     _ensureAppModelsLoaded();
     _appModels = [..._appModels, model];
@@ -390,7 +390,7 @@ class ModelStore {
     _notifyRemoteModelsChanged();
   }
 
-  /// 更新应用模型。[id] 是模型的 hashid。
+  /// Update an app model. [id] is the hashid of the model.
   Future<bool> updateAppModel(String id, AppModelRecord updated) async {
     _ensureAppModelsLoaded();
     final list = [..._appModels];
@@ -404,7 +404,7 @@ class ModelStore {
     return true;
   }
 
-  /// 删除应用模型。[id] 是模型的 hashid。
+  /// Delete an app model. [id] is the hashid of the model.
   Future<bool> deleteAppModel(String id) async {
     _ensureAppModelsLoaded();
     final list = [..._appModels];
@@ -418,13 +418,13 @@ class ModelStore {
     return true;
   }
 
-  /// 按应用 bundleId 获取模型列表
+  /// Get the model list by app bundleId
   List<AppModelRecord> getAppModelsByBundleId(String bundleId) {
     _ensureAppModelsLoaded();
     return _appModels.where((m) => m.appBundleId == bundleId).toList();
   }
 
-  /// 按应用 bundleId 批量删除模型（应用注销时调用）
+  /// Batch-delete models by app bundleId (called when the app is unregistered)
   Future<int> removeAppModelsByBundleId(String bundleId) async {
     _ensureAppModelsLoaded();
     final before = _appModels.length;
@@ -437,7 +437,7 @@ class ModelStore {
     return removed;
   }
 
-  /// 切换应用模型禁用状态。[id] 是模型的 hashid。
+  /// Toggle the disabled state of an app model. [id] is the hashid of the model.
   Future<bool> toggleAppModelDisabled(String id) async {
     _ensureAppModelsLoaded();
     final list = [..._appModels];
@@ -468,7 +468,7 @@ class ModelStore {
     return true;
   }
 
-  /// 清空应用模型
+  /// Clear the app models
   void clearAppModels() {
     _appModels = const [];
     _appModelsLoaded = true;
@@ -476,10 +476,10 @@ class ModelStore {
   }
 
   // ===========================================================================
-  // 本地模型：列表
+  // Local models: list
   // ===========================================================================
 
-  /// 列出所有受管模型（内置 + 导入），合成下载/运行状态
+  /// List all managed models (built-in + imported), composing the download/running state
   Future<List<ManagedModelSummary>> listModels() async {
     final repo = ModelRepository.instance;
     final sources = await repo.getAllSortedModels();
@@ -522,7 +522,7 @@ class ModelStore {
       ));
     }
 
-    // 导入的非内置模型
+    // Imported non-built-in models
     for (final local in localModels) {
       if (processedIds.contains(local.modelId)) continue;
       final meta = importedMeta[local.modelId];
@@ -596,10 +596,10 @@ class ModelStore {
   }
 
   // ===========================================================================
-  // 本地模型：下载
+  // Local models: download
   // ===========================================================================
 
-  /// 下载模型（断点续传由 repository 处理）；立即返回，进度走 [downloadEvents]
+  /// Download a model (resume is handled by the repository); returns immediately and progress goes through [downloadEvents]
   Future<bool> downloadModel(String modelId) async {
     final source = await _findSource(modelId);
     if (source == null || source.downloadUrl.isEmpty) {
@@ -623,7 +623,7 @@ class ModelStore {
 
     double lastPersisted = 0.0;
 
-    // 不 await：下载在后台执行，调用方通过事件流跟踪
+    // Not awaited: the download runs in the background and the caller tracks it through the event stream
     unawaited(repo
         .downloadModel(
       modelId: modelId,
@@ -679,13 +679,13 @@ class ModelStore {
     return true;
   }
 
-  /// 暂停下载
+  /// Pause the download
   Future<void> pauseDownload(String modelId) async {
     await ModelRepository.instance.pauseDownload(modelId);
     _emitDownloadEvent(modelId, -1, DownloadState.paused);
   }
 
-  /// 继续下载（无内存任务时重走 downloadModel 断点续传）
+  /// Resume the download (when there is no in-memory task, go through the downloadModel resume path again)
   Future<bool> resumeDownload(String modelId) async {
     final repo = ModelRepository.instance;
     final task = repo.getDownloadTask(modelId);
@@ -722,7 +722,7 @@ class ModelStore {
     return true;
   }
 
-  /// 取消下载
+  /// Cancel the download
   Future<void> cancelDownload(String modelId) async {
     final repo = ModelRepository.instance;
     await repo.cancelDownload(modelId);
@@ -730,7 +730,7 @@ class ModelStore {
     _emitDownloadEvent(modelId, 0.0, DownloadState.idle);
   }
 
-  /// 删除模型
+  /// Delete a model
   Future<void> deleteModel(String modelId) async {
     final repo = ModelRepository.instance;
     if (_collectRunningModelIds().contains(modelId)) {
@@ -754,10 +754,10 @@ class ModelStore {
   }
 
   // ===========================================================================
-  // 本地模型：启动 / 停止
+  // Local models: start / stop
   // ===========================================================================
 
-  /// 启动模型（headless 版本的 ModelManagerController.startModel）
+  /// Start a model (the headless version of ModelManagerController.startModel)
   Future<ModelStartResult> startModel(String modelId) async {
     final repo = ModelRepository.instance;
     final localModels = await repo.getLocalModels();
@@ -833,7 +833,7 @@ class ModelStore {
         success: result.success, error: result.error, port: result.port);
   }
 
-  /// 停止模型
+  /// Stop a model
   Future<void> stopModel(String modelId) async {
     final llamaInstance = LlamaService.instance.getInstance(modelId);
     final wasEmbedding = llamaInstance?.modelType == ModelTask.embedding;
@@ -852,7 +852,7 @@ class ModelStore {
   }
 
   // ===========================================================================
-  // 设置 / 自动运行
+  // Settings / auto-run
   // ===========================================================================
 
   bool get autoRunEnabled {
@@ -894,7 +894,7 @@ class ModelStore {
     }
   }
 
-  /// 冷启动自动运行（headless 版 performAutoRunOnStartup）
+  /// Auto-run on cold start (the headless version of performAutoRunOnStartup)
   Future<void> performAutoRunOnStartup() async {
     if (!autoRunEnabled) return;
     final ids = lastRunModelIds;
@@ -912,7 +912,7 @@ class ModelStore {
     _logger.info('ModelStore 自动运行完成');
   }
 
-  /// 释放资源
+  /// Release resources
   void dispose() {
     _remoteModelsChangedController.close();
     _downloadEventsController.close();

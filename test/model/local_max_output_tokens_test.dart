@@ -78,7 +78,7 @@ void main() {
     });
 
     test('chat 配置值作为上限：调大上下文不会超过它', () {
-      // 配置上限 4096，上下文调到 131072：默认值 32768，取较小的配置上限。
+      // The configured upper bound is 4096 and the context is raised to 131072: the default is 32768, so the smaller configured upper bound is taken.
       expect(
         localMaxOutputTokens(
           task: ModelTask.chat,
@@ -90,7 +90,7 @@ void main() {
     });
 
     test('chat 调小上下文会自动压低', () {
-      // 配置 16384（32768 上下文下的推理模型），上下文调到 4096。
+      // Configured 16384 (a reasoning model at a 32768 context), and the context is lowered to 4096.
       expect(
         localMaxOutputTokens(
           task: ModelTask.chat,

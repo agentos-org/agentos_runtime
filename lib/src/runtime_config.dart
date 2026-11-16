@@ -1,44 +1,44 @@
 import 'config/api_config.dart';
 
-/// AgentOS Runtime 配置
+/// AgentOS Runtime configuration
 class RuntimeConfig {
-  /// Gateway 端口
+  /// Gateway port
   final int gatewayPort;
 
-  /// Gateway 是否对局域网开放（false 时仅监听 127.0.0.1）
+  /// Whether the Gateway is open to the LAN (when false it only listens on 127.0.0.1)
   final bool gatewayExposeLan;
 
-  /// 是否启动 embeddings 服务（null 时按运行档位决定：desktop 启动，embedded 不启动）
+  /// Whether to start the embeddings service (when null it is decided by the run profile: desktop starts it, embedded does not)
   final bool? startEmbeddings;
 
-  /// 是否启动宿主托管的 HarnessKit 服务。
+  /// Whether to start the host-managed HarnessKit service.
   ///
-  /// 默认随 AgentOS Runtime 启动；App 自身不需要启动 Harness HTTP 服务。
-  /// 特殊嵌入宿主可显式关闭。
+  /// Started with AgentOS Runtime by default; the App itself does not need to start the Harness HTTP service.
+  /// Special embedding hosts can turn it off explicitly.
   final bool startHarness;
 
-  /// Harness sidecar 监听端口
+  /// Harness sidecar listening port
   final int harnessPort;
 
-  /// Harness sidecar 使用的 Node.js 路径（供 DeepSeek 引擎使用）
+  /// Node.js path used by the Harness sidecar (for the DeepSeek engine)
   final String? harnessNodeBin;
 
   /// AgentOS Admin API loopback URL, made available only to the Harness
   /// process for trusted system-to-App OpenTool broker calls.
   final String? harnessAdminApiUrl;
 
-  /// 是否在启动时执行数据迁移
+  /// Whether to run data migration at startup
   final bool runMigrations;
 
-  /// 是否在启动时清理孤儿进程
+  /// Whether to clean up orphan processes at startup
   final bool cleanupOrphanedProcesses;
 
-  /// 是否在启动后执行模型自动运行
+  /// Whether to run model auto-run after startup
   final bool autoRunModels;
 
-  /// 旧版数据根候选（用于 0.5.3 换根导入；embedding 保持默认空列表）
+  /// Candidates of old data roots (used for the 0.5.3 root-switch import; embedding keeps the default empty list)
   ///
-  /// desktop 通常传入 `path_provider` 按 Bundle ID / VersionInfo 解析出的旧 Support。
+  /// desktop usually passes the old Support resolved by `path_provider` from the Bundle ID / VersionInfo.
   final List<String> legacyDataDirs;
 
   const RuntimeConfig({

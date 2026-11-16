@@ -16,16 +16,16 @@ import '../system/system_capability.dart';
 import '../system/system_info_service.dart';
 import '../logging/app_logger.dart';
 
-/// 模型任务类型枚举（取代旧的 ModelTask）
+/// Model task type enum (replaces the old ModelTask)
 ///
-/// 描述模型执行的"任务"而非"输入输出格式"：
-/// - chat：对话（含纯文本与多模态视觉对话；视觉能力以 [ModelCapabilities.vision] 区分）
-/// - embedding：向量嵌入
-/// - asr：语音识别（Audio → Text）
-/// - tts：语音合成（Text → Audio）
-/// - decision：决策模型（llama.cpp `/v1/systemone`，一次前向返回类型化问题的概率）
+/// Describes the "task" a model performs rather than the "input/output format":
+/// - chat: conversation (including plain-text and multimodal vision chat; the vision capability is distinguished by [ModelCapabilities.vision])
+/// - embedding: vector embedding
+/// - asr: speech recognition (Audio -> Text)
+/// - tts: speech synthesis (Text -> Audio)
+/// - decision: decision model (llama.cpp `/v1/systemone`, one forward pass returns the probability of a typed question)
 ///
-/// 每种任务有一个首选端口，启动时优先尝试；若被占用则由 OS 随机分配可用端口。
+/// Each task has a preferred port that is tried first at startup; if it is occupied, the OS assigns an available port at random.
 enum ModelTask {
   chat('Chat', '对话', 52100),
   embedding('Embedding', '向量嵌入', 52200),
@@ -36,12 +36,12 @@ enum ModelTask {
   final String displayName;
   final String displayNameCN;
 
-  /// 首选端口（优先尝试，被占用时回退 OS 随机分配）
+  /// Preferred port (tried first, falling back to an OS-assigned random port when occupied)
   final int preferredPort;
 
   const ModelTask(this.displayName, this.displayNameCN, this.preferredPort);
 
-  /// 根据当前语言环境返回本地化的任务名称
+  /// Return the localized task name according to the current locale
   String get localizedDisplayName {
     switch (this) {
       case ModelTask.chat:
@@ -58,14 +58,14 @@ enum ModelTask {
   }
 }
 
-/// 数据模态枚举（输入/输出端的数据类型）
+/// Data modality enum (the data type of the input/output side)
 enum Modality {
   text('text', '文本'),
   image('image', '图像'),
   audio('audio', '音频'),
   video('video', '视频'),
 
-  /// 决策输出（llama.cpp `/v1/models` 中 `architecture.output_modalities` 的 "decisions"）
+  /// Decision output ("decisions" in `architecture.output_modalities` of llama.cpp `/v1/models`)
   decisions('decisions', '决策');
 
   final String value;
@@ -73,7 +73,7 @@ enum Modality {
 
   const Modality(this.value, this.displayNameCN);
 
-  /// 根据当前语言环境返回本地化的模态名称
+  /// Return the localized modality name according to the current locale
   String get localizedDisplayName {
     switch (this) {
       case Modality.text:
@@ -89,7 +89,7 @@ enum Modality {
     }
   }
 
-  /// 从字符串解析（兼容 enum.name 与显式 value）
+  /// Parse from a string (compatible with enum.name and an explicit value)
   static Modality? fromString(String? s) {
     if (s == null) return null;
     for (final m in values) {
@@ -99,24 +99,24 @@ enum Modality {
   }
 }
 
-/// 模型能力描述
+/// Model capability description
 ///
-/// 描述 chat 任务下与 IO 形状正交的能力位（工具调用、流式输出、深度思考等）。
+/// Describes the capability flags under the chat task that are orthogonal to the IO shape (tool calling, streaming output, deep thinking, etc.).
 ///
-/// 注意：视觉能力 **不在这里**——它通过 [Modality.image] (以及未来的
-/// [Modality.video]) 是否出现在 `inputModalities` 中表达，参考
-/// `ModelInfo.hasVision` getter。这样能避免与 `inputModalities` 的语义重复。
+/// Note: the vision capability is **not here** - it is expressed by whether [Modality.image] (and in the future
+/// [Modality.video]) appears in `inputModalities`; see the
+/// `ModelInfo.hasVision` getter. This avoids duplicating the semantics of `inputModalities`.
 class ModelCapabilities {
-  /// 是否支持流式输出
+  /// Whether streaming output is supported
   final bool stream;
 
-  /// 是否支持工具调用（function calling）
+  /// Whether tool calling (function calling) is supported
   final bool toolCall;
 
-  /// 是否支持深度思考 / 推理（reasoning，对应远端 DTO 的 `deepThink`）
+  /// Whether deep thinking / reasoning is supported (reasoning, corresponding to `deepThink` of the remote DTO)
   ///
-  /// 默认开启：界面与持久化都以"模型支持深度思考"为基线，
-  /// 仅当 JSON / DTO / 用户显式声明 `false` 时才关闭。
+  /// On by default: the UI and persistence both take "the model supports deep thinking" as the baseline,
+  /// and it is only turned off when JSON / DTO / the user explicitly declares `false`.
   final bool reasoning;
 
   const ModelCapabilities({
@@ -140,27 +140,27 @@ class ModelCapabilities {
         'reasoning': reasoning,
       };
 
-  /// 旧 JSON 中可能仍然带有 `vision` 字段，本方法用于回填到
-  /// `inputModalities`（与 [ModelSource.fromJson] / [ModelInfo.fromRemoteJson]
-  /// 一起使用）。
+  /// Old JSON may still contain a `vision` field; this method is used to backfill it into
+  /// `inputModalities` (used together with [ModelSource.fromJson] /
+  /// [ModelInfo.fromRemoteJson]).
   static bool readLegacyVision(Map<String, dynamic>? json) {
     if (json == null) return false;
     return json['vision'] as bool? ?? false;
   }
 }
 
-/// 下载状态枚举
+/// Download state enum
 enum DownloadState {
-  idle,        // 空闲/未开始
-  downloading, // 下载中
-  paused,      // 已暂停
-  completed,   // 已完成
-  failed,      // 失败
-  cancelled,   // 已取消
+  idle,        // Idle / not started
+  downloading, // Downloading
+  paused,      // Paused
+  completed,   // Completed
+  failed,      // Failed
+  cancelled,   // Cancelled
 }
 
-/// 下载任务类
-/// 管理单个模型文件的下载，支持暂停、继续、取消
+/// Download task class
+/// Manages the download of a single model file, supporting pause, resume and cancel
 class DownloadTask {
   final String modelId;
   final String downloadUrl;
@@ -177,7 +177,7 @@ class DownloadTask {
   StreamSubscription? _subscription;
   Completer<DownloadResult>? _completer;
   
-  // 回调
+  // Callbacks
   void Function(double progress)? onProgress;
   void Function(String status)? onStatus;
   void Function(DownloadState state)? onStateChanged;
@@ -188,28 +188,28 @@ class DownloadTask {
     required this.filePath,
   }) : tempPath = '$filePath.download';
   
-  /// 当前状态
+  /// Current state
   DownloadState get state => _state;
   
-  /// 已下载字节数
+  /// Number of bytes downloaded
   int get downloadedBytes => _downloadedBytes;
   
-  /// 总字节数
+  /// Total number of bytes
   int get totalBytes => _totalBytes;
   
-  /// 下载进度 (0.0 - 1.0)
+  /// Download progress (0.0 - 1.0)
   double get progress => _totalBytes > 0 ? _downloadedBytes / _totalBytes : 0.0;
   
-  /// 错误信息
+  /// Error message
   String? get error => _error;
   
-  /// 是否可以暂停
+  /// Whether it can be paused
   bool get canPause => _state == DownloadState.downloading;
   
-  /// 是否可以继续
+  /// Whether it can be resumed
   bool get canResume => _state == DownloadState.paused;
   
-  /// 是否可以取消
+  /// Whether it can be cancelled
   bool get canCancel => _state == DownloadState.downloading || _state == DownloadState.paused;
   
   void _setState(DownloadState newState) {
@@ -217,7 +217,7 @@ class DownloadTask {
     onStateChanged?.call(newState);
   }
   
-  /// 开始下载
+  /// Start the download
   Future<DownloadResult> start() async {
     if (_state == DownloadState.downloading) {
       return DownloadResult(success: false, error: 'downloadAlreadyInProgress'.tr);
@@ -226,7 +226,7 @@ class DownloadTask {
     _completer = Completer<DownloadResult>();
     _error = null;
     
-    // 检查是否有已下载的部分（断点续传）
+    // Check whether a partially downloaded file exists (resumable download)
     final tempFile = File(tempPath);
     if (await tempFile.exists()) {
       final stat = await tempFile.stat();
@@ -248,7 +248,7 @@ class DownloadTask {
       request.followRedirects = true;
       request.maxRedirects = 5;
       
-      // 断点续传：设置 Range 头
+      // Resumable download: set the Range header
       if (_downloadedBytes > 0) {
         request.headers.set('Range', 'bytes=$_downloadedBytes-');
         onStatus?.call('resumingDownload'.tr);
@@ -256,17 +256,17 @@ class DownloadTask {
       
       final response = await request.close();
       
-      // 检查响应状态
+      // Check the response status
       if (response.statusCode == 200) {
-        // 完整下载
+        // Full download
         _totalBytes = response.contentLength;
-        _downloadedBytes = 0; // 服务器不支持续传，重新开始
+        _downloadedBytes = 0; // The server does not support resuming, start over
         _fileSink = tempFile.openWrite(mode: FileMode.write);
       } else if (response.statusCode == 206) {
-        // 部分内容（断点续传成功）
+        // Partial content (resume succeeded)
         final contentRange = response.headers.value('content-range');
         if (contentRange != null) {
-          // 格式: bytes start-end/total
+          // Format: bytes start-end/total
           final match = RegExp(r'bytes \d+-\d+/(\d+)').firstMatch(contentRange);
           if (match != null) {
             _totalBytes = int.parse(match.group(1)!);
@@ -283,7 +283,7 @@ class DownloadTask {
       
       onStatus?.call('downloadingDots'.tr);
       
-      // 监听数据流
+      // Listen to the data stream
       _subscription = response.listen(
         (chunk) {
           if (_state != DownloadState.downloading) return;
@@ -302,7 +302,7 @@ class DownloadTask {
           _httpClient = null;
           
           if (_state == DownloadState.downloading) {
-            // 下载完成，重命名文件
+            // Download finished, rename the file
             await _finishDownload();
           }
         },
@@ -329,14 +329,14 @@ class DownloadTask {
     return _completer!.future;
   }
   
-  /// 暂停下载
+  /// Pause the download
   Future<void> pause() async {
     if (_state != DownloadState.downloading) return;
     
     _setState(DownloadState.paused);
     onStatus?.call('downloadPaused'.tr);
     
-    // 暂停订阅但不关闭连接，保留已下载的数据
+    // Pause the subscription without closing the connection, keeping the downloaded data
     await _subscription?.cancel();
     _subscription = null;
     
@@ -348,17 +348,17 @@ class DownloadTask {
     _httpClient = null;
   }
   
-  /// 继续下载
+  /// Resume the download
   Future<DownloadResult> resume() async {
     if (_state != DownloadState.paused) {
       return DownloadResult(success: false, error: 'downloadResumeNotSupported'.tr);
     }
     
-    // 重新开始下载（会自动断点续传）
+    // Restart the download (resumes automatically)
     return start();
   }
   
-  /// 取消下载并删除文件
+  /// Cancel the download and delete the file
   Future<void> cancel() async {
     if (_state != DownloadState.downloading && _state != DownloadState.paused) {
       return;
@@ -367,7 +367,7 @@ class DownloadTask {
     _setState(DownloadState.cancelled);
     onStatus?.call('downloadCancelled'.tr);
     
-    // 停止下载
+    // Stop the download
     await _subscription?.cancel();
     _subscription = null;
     
@@ -377,7 +377,7 @@ class DownloadTask {
     _httpClient?.close();
     _httpClient = null;
     
-    // 删除临时文件
+    // Delete the temporary file
     try {
       final tempFile = File(tempPath);
       if (await tempFile.exists()) {
@@ -385,7 +385,7 @@ class DownloadTask {
       }
     } catch (_) {}
     
-    // 完成 Future
+    // Complete the Future
     if (_completer != null && !_completer!.isCompleted) {
       _completer!.complete(DownloadResult(
         success: false,
@@ -395,7 +395,7 @@ class DownloadTask {
     }
   }
   
-  /// 完成下载，重命名临时文件
+  /// Finish the download and rename the temporary file
   Future<void> _finishDownload() async {
     onStatus?.call('savingFile'.tr);
     
@@ -403,12 +403,12 @@ class DownloadTask {
       final tempFile = File(tempPath);
       final targetFile = File(filePath);
       
-      // 如果目标文件已存在，先删除
+      // If the target file already exists, delete it first
       if (await targetFile.exists()) {
         await targetFile.delete();
       }
       
-      // 尝试重命名，如果失败则复制后删除
+      // Try to rename; if that fails, copy and then delete
       try {
         await tempFile.rename(filePath);
       } catch (e) {
@@ -435,7 +435,7 @@ class DownloadTask {
     }
   }
   
-  /// 清理资源
+  /// Clean up resources
   Future<void> _cleanup() async {
     await _subscription?.cancel();
     _subscription = null;
@@ -447,14 +447,14 @@ class DownloadTask {
     _httpClient = null;
   }
   
-  /// 销毁任务
+  /// Dispose the task
   Future<void> dispose() async {
     await _cleanup();
   }
 }
 
-/// 模型仓库服务
-/// 管理 GGUF 模型的存储、下载和删除
+/// Model repository service
+/// Manages the storage, download and deletion of GGUF models
 class ModelRepository {
   static ModelRepository? _instance;
   static ModelRepository get instance => _instance ??= ModelRepository._();
@@ -465,26 +465,26 @@ class ModelRepository {
 
   String? _modelsDir;
 
-  /// 用户设置的自定义模型目录（null 表示使用默认路径）
+  /// Custom model directory set by the user (null means use the default path)
   String? _customModelsDir;
 
-  // 兼容性评估器
+  // Compatibility evaluator
   final CompatibilityEvaluator _evaluator = CompatibilityEvaluator();
   
-  // 下载任务管理
+  // Download task management
   final Map<String, DownloadTask> _downloadTasks = {};
 
-  /// 自定义目录是否因不可访问而降级到了默认目录
+  /// Whether the custom directory fell back to the default directory because it is inaccessible
   bool _customDirDegraded = false;
 
-  /// 自定义目录是否处于降级状态（外部磁盘不可达时降级到默认目录）
+  /// Whether the custom directory is in a degraded state (falls back to the default directory when an external disk is unreachable)
   bool get isCustomDirDegraded => _customDirDegraded;
 
-  /// 获取模型存储目录
+  /// Get the model storage directory
   ///
-  /// 当设置了自定义目录时，会验证目录是否可访问（含重试）。
-  /// 如果自定义目录不可访问，降级到默认目录以保证应用正常运行，
-  /// 同时标记降级状态供 UI 层显示提示。
+  /// When a custom directory is set, it verifies that the directory is accessible (with retries).
+  /// If the custom directory is inaccessible, it falls back to the default directory so the app keeps working,
+  /// and marks the degraded state for the UI layer to show a hint.
   Future<String> getModelsDirectory() async {
     if (_modelsDir != null) {
       if (_customModelsDir != null && _customModelsDir!.isNotEmpty) {
@@ -529,10 +529,10 @@ class ModelRepository {
     return defaultDir;
   }
 
-  /// 检查目录是否可访问（存在且可写入），对外部磁盘有重试机制
+  /// Check whether the directory is accessible (exists and writable), with a retry mechanism for external disks
   ///
-  /// 外部磁盘（如 USB）在 macOS 启动初期可能短暂不可达，
-  /// 通过递增间隔重试避免误判。
+  /// External disks (such as USB) may be briefly unreachable early in macOS startup,
+  /// and retrying with increasing intervals avoids a false judgment.
   Future<bool> isDirectoryAccessible(String dirPath, {int maxRetries = 3}) async {
     for (int attempt = 0; attempt < maxRetries; attempt++) {
       if (attempt > 0) {
@@ -552,7 +552,7 @@ class ModelRepository {
     return false;
   }
 
-  /// 获取默认模型目录路径（不受自定义设置影响）
+  /// Get the default model directory path (not affected by the custom setting)
   Future<String> getDefaultModelsDirectory() async {
     final defaultDir = path.join(RuntimeEnv.dataDir, 'models');
     final dir = Directory(defaultDir);
@@ -562,20 +562,20 @@ class ModelRepository {
     return defaultDir;
   }
 
-  /// 设置自定义模型目录
+  /// Set the custom model directory
   ///
-  /// 传入 null 或空字符串表示恢复使用默认路径。
-  /// 调用后需要重新初始化模型列表。
+  /// Passing null or an empty string restores the default path.
+  /// The model list must be re-initialized after calling this.
   void setCustomModelsDirectory(String? dirPath) {
     _customModelsDir = (dirPath != null && dirPath.isNotEmpty) ? dirPath : null;
     _modelsDir = null;
     _customDirDegraded = false;
   }
 
-  /// 获取当前自定义目录路径（null 表示使用默认）
+  /// Get the current custom directory path (null means the default is used)
   String? get customModelsDir => _customModelsDir;
 
-  /// 获取所有本地模型
+  /// Get all local models
   Future<List<LocalModelInfo>> getLocalModels() async {
     final modelsDir = await getModelsDirectory();
     final dir = Directory(modelsDir);
@@ -591,7 +591,7 @@ class ModelRepository {
           (entity.path.endsWith('.gguf') || entity.path.endsWith('.bin'))) {
         final fileName = path.basename(entity.path);
         
-        // 排除 macOS Apple Double 资源分支文件、mmproj 和 vocoder 附属文件
+        // Excludes macOS Apple Double resource fork files, and mmproj and vocoder auxiliary files
         if (fileName.startsWith('._') || isMmprojFile(fileName) || isVocoderFile(fileName)) {
           continue;
         }
@@ -608,13 +608,13 @@ class ModelRepository {
       }
     }
 
-    // 按修改时间排序
+    // Sort by modification time
     models.sort((a, b) => b.modifiedTime.compareTo(a.modifiedTime));
 
     return models;
   }
 
-  /// 检查模型是否已下载
+  /// Check whether the model has been downloaded
   Future<bool> isModelDownloaded(String modelId) async {
     final modelsDir = await getModelsDirectory();
     final fileName = _getModelFileName(modelId);
@@ -622,17 +622,17 @@ class ModelRepository {
     return File(filePath).exists();
   }
 
-  /// 获取模型文件路径
+  /// Get the model file path
   Future<String?> getModelPath(String modelId) async {
     final modelsDir = await getModelsDirectory();
     
-    // 先尝试 .gguf 扩展名
+    // Try the .gguf extension first
     final ggufPath = path.join(modelsDir, '$modelId.gguf');
     if (await File(ggufPath).exists()) {
       return ggufPath;
     }
     
-    // 再尝试 .bin 扩展名
+    // Then try the .bin extension
     final binPath = path.join(modelsDir, '$modelId.bin');
     if (await File(binPath).exists()) {
       return binPath;
@@ -641,7 +641,7 @@ class ModelRepository {
     return null;
   }
   
-  /// 获取 mmproj 文件路径（VLM 模型）
+  /// Get the mmproj file path (VLM models)
   Future<String?> getMmprojPath(String modelId) async {
     final modelsDir = await getModelsDirectory();
     final mmprojPath = path.join(modelsDir, '$modelId-mmproj.gguf');
@@ -651,19 +651,19 @@ class ModelRepository {
     return null;
   }
   
-  /// 检查 mmproj 文件是否已下载
+  /// Check whether the mmproj file has been downloaded
   Future<bool> isMmprojDownloaded(String modelId) async {
     final mmprojPath = await getMmprojPath(modelId);
     return mmprojPath != null;
   }
 
-  /// 获取 vocoder 文件路径（TTS 模型）
+  /// Get the vocoder file path (TTS models)
   ///
-  /// 优先按模型专属命名 `$modelId-vocoder.gguf` 查找（下载与导入统一使用
-  /// 该命名，避免多个 TTS 模型共享同一个按 URL 命名的文件，导致并发下载
-  /// 写坏文件或删除模型时误删他人正在使用的 vocoder）；找不到时回退到
-  /// [vocoderUrl] 解析出的原始文件名（兼容旧版本下载的共享文件）。
-  /// 两者均找不到则返回 null。
+  /// Look up by the model-specific name `$modelId-vocoder.gguf` first (downloads and imports use
+  /// this name uniformly, which avoids several TTS models sharing one URL-named file, so concurrent downloads
+  /// cannot corrupt the file and deleting a model cannot remove a vocoder someone else is using); when not found, fall back to the original file name
+  /// parsed from [vocoderUrl] (compatible with shared files downloaded by old versions).
+  /// Returns null when neither is found.
   Future<String?> getVocoderPath(String modelId, {String? vocoderUrl}) async {
     final modelsDir = await getModelsDirectory();
 
@@ -679,30 +679,30 @@ class ModelRepository {
     return null;
   }
 
-  /// 检查 vocoder 文件是否已下载
+  /// Check whether the vocoder file has been downloaded
   Future<bool> isVocoderDownloaded(String modelId, {String? vocoderUrl}) async {
     final vocoderPath = await getVocoderPath(modelId, vocoderUrl: vocoderUrl);
     return vocoderPath != null;
   }
 
-  /// 从下载 URL 提取文件名
+  /// Extract the file name from the download URL
   static String _fileNameFromUrl(String url) {
     final uri = Uri.parse(url);
     return Uri.decodeComponent(uri.pathSegments.last);
   }
 
-  /// 判断文件是否为 vocoder 文件
+  /// Decide whether the file is a vocoder file
   static bool isVocoderFile(String fileName) {
     final lowerName = fileName.toLowerCase();
     return lowerName.contains('vocoder') ||
            lowerName.contains('tokenizer') && lowerName.contains('tts');
   }
   
-  /// 导入 mmproj 文件（VLM 模型）
+  /// Import an mmproj file (VLM models)
   /// 
-  /// [sourcePath] mmproj 源文件路径
-  /// [modelId] 关联的主模型 ID
-  /// [onProgress] 拷贝进度回调
+  /// [sourcePath] path of the mmproj source file
+  /// [modelId] ID of the associated main model
+  /// [onProgress] copy progress callback
   Future<ImportResult> importMmproj({
     required String sourcePath,
     required String modelId,
@@ -710,17 +710,17 @@ class ModelRepository {
   }) async {
     final sourceFile = File(sourcePath);
     
-    // 检查源文件是否存在
+    // Check whether the source file exists
     if (!await sourceFile.exists()) {
       return ImportResult(success: false, error: 'sourceFileNotExist'.tr);
     }
     
-    // 获取目标目录
+    // Get the target directory
     final modelsDir = await getModelsDirectory();
     final targetFileName = '$modelId-mmproj.gguf';
     final targetPath = path.join(modelsDir, targetFileName);
     
-    // 检查目标文件是否已存在
+    // Check whether the target file already exists
     if (await File(targetPath).exists()) {
       return ImportResult(
         success: false, 
@@ -729,11 +729,11 @@ class ModelRepository {
     }
     
     try {
-      // 获取源文件大小
+      // Get the source file size
       final stat = await sourceFile.stat();
       final totalBytes = stat.size;
       
-      // 拷贝文件（带进度）
+      // Copy the file (with progress)
       final targetFile = File(targetPath);
       final input = sourceFile.openRead();
       final output = targetFile.openWrite();
@@ -755,7 +755,7 @@ class ModelRepository {
         sizeBytes: totalBytes,
       );
     } catch (e) {
-      // 清理可能创建的不完整文件
+      // Clean up any incomplete file that may have been created
       try {
         final targetFile = File(targetPath);
         if (await targetFile.exists()) {
@@ -767,7 +767,7 @@ class ModelRepository {
     }
   }
   
-  /// 判断文件是否为 mmproj 文件
+  /// Decide whether the file is an mmproj file
   static bool isMmprojFile(String fileName) {
     final lowerName = fileName.toLowerCase();
     return lowerName.contains('mmproj') || 
@@ -776,18 +776,18 @@ class ModelRepository {
            lowerName.contains('clip');
   }
 
-  /// 下载模型
+  /// Download a model
   /// 
-  /// [modelId] 模型 ID
-  /// [downloadUrl] 下载地址
-  /// [mmprojUrl] mmproj 文件下载地址（VLM 模型需要）
-  /// [modelSizeGB] 主模型大小（用于计算总进度）
-  /// [mmprojSizeGB] mmproj 文件大小（用于计算总进度）
-  /// [vocoderUrl] vocoder 文件下载地址（TTS 模型需要）
-  /// [vocoderSizeGB] vocoder 文件大小（用于计算总进度）
-  /// [onProgress] 进度回调 (0.0 - 1.0)
-  /// [onStatus] 状态回调
-  /// [onStateChanged] 下载状态变化回调
+  /// [modelId] model ID
+  /// [downloadUrl] download address
+  /// [mmprojUrl] download address of the mmproj file (needed by VLM models)
+  /// [modelSizeGB] size of the main model (used to compute the total progress)
+  /// [mmprojSizeGB] size of the mmproj file (used to compute the total progress)
+  /// [vocoderUrl] download address of the vocoder file (needed by TTS models)
+  /// [vocoderSizeGB] size of the vocoder file (used to compute the total progress)
+  /// [onProgress] progress callback (0.0 - 1.0)
+  /// [onStatus] status callback
+  /// [onStateChanged] download state change callback
   Future<DownloadResult> downloadModel({
     required String modelId,
     required String downloadUrl,
@@ -804,13 +804,13 @@ class ModelRepository {
     final fileName = _getModelFileName(modelId);
     final filePath = path.join(modelsDir, fileName);
 
-    // 确保目录存在
+    // Make sure the directory exists
     final dir = Directory(modelsDir);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
 
-    // 计算总大小和各部分权重（用于进度计算）
+    // Compute the total size and the weight of each part (used for the progress calculation)
     final hasMmproj = mmprojUrl != null && mmprojUrl.isNotEmpty;
     final hasVocoder = vocoderUrl != null && vocoderUrl.isNotEmpty;
     final totalSize = (modelSizeGB ?? 1.0) 
@@ -820,7 +820,7 @@ class ModelRepository {
     final mmprojWeight = hasMmproj ? (mmprojSizeGB ?? 0.5) / totalSize : 0.0;
     final vocoderWeight = hasVocoder ? (vocoderSizeGB ?? 0.3) / totalSize : 0.0;
 
-    // 创建或获取下载任务
+    // Create or get the download task
     var task = _downloadTasks[modelId];
     if (task == null || task.state == DownloadState.completed || 
         task.state == DownloadState.cancelled || task.state == DownloadState.failed) {
@@ -832,7 +832,7 @@ class ModelRepository {
       _downloadTasks[modelId] = task;
     }
     
-    // 设置回调（调整进度以反映总进度）
+    // Set the callbacks (progress is adjusted to reflect the total progress)
     final hasExtra = hasMmproj || hasVocoder;
     task.onProgress = hasExtra 
         ? (p) => onProgress?.call(p * modelWeight)
@@ -840,14 +840,14 @@ class ModelRepository {
     task.onStatus = (s) => onStatus?.call(hasExtra ? 'mainModelPrefix'.trParams({'status': s}) : s);
     task.onStateChanged = onStateChanged;
     
-    // 开始下载主模型
+    // Start downloading the main model
     final result = await task.start();
     if (!result.success) return result;
 
     int totalSizeBytes = result.sizeBytes ?? 0;
     double completedWeight = modelWeight;
 
-    // 主模型下载成功后，连续下载 mmproj（VLM 模型）
+    // After the main model downloads successfully, download the mmproj right away (VLM models)
     if (hasMmproj) {
       onStatus?.call('downloadingVisualProjectorStatus'.tr);
       
@@ -880,14 +880,14 @@ class ModelRepository {
       completedWeight += mmprojWeight;
     }
 
-    // 主模型（+mmproj）下载成功后，连续下载 vocoder（TTS 模型）
-    // 已存在可用 vocoder（本模型专属文件或旧版共享文件）时跳过下载，
-    // 避免重复下载覆盖其他模型正在使用的文件
+    // After the main model (+mmproj) downloads successfully, download the vocoder right away (TTS models)
+    // Skip the download when a usable vocoder already exists (the model-specific file or the shared file of an old version),
+    // to avoid downloading again and overwriting a file that another model is using
     if (hasVocoder &&
         await getVocoderPath(modelId, vocoderUrl: vocoderUrl) == null) {
       onStatus?.call('downloadingVocoderStatus'.tr);
 
-      // 按模型专属命名保存，避免多个 TTS 模型共享同一文件产生下载/删除冲突
+      // Save under the model-specific name, to avoid download/delete conflicts when several TTS models share one file
       final vocoderFilePath = path.join(modelsDir, '$modelId-vocoder.gguf');
 
       final vocoderTaskId = '$modelId-vocoder';
@@ -926,7 +926,7 @@ class ModelRepository {
     return result;
   }
   
-  /// 仅下载 mmproj 文件（主模型已存在但 mmproj 缺失时使用）
+  /// Download only the mmproj file (used when the main model exists but the mmproj is missing)
   Future<DownloadResult> downloadMmprojOnly({
     required String modelId,
     required String mmprojUrl,
@@ -938,14 +938,14 @@ class ModelRepository {
     final mmprojFileName = '$modelId-mmproj.gguf';
     final mmprojFilePath = path.join(modelsDir, mmprojFileName);
     
-    // 检查 mmproj 是否已存在
+    // Check whether the mmproj already exists
     if (await File(mmprojFilePath).exists()) {
       return DownloadResult(success: true, filePath: mmprojFilePath);
     }
     
     onStatus?.call('downloadingVisualProjectorStatus'.tr);
     
-    // 创建新的 mmproj 下载任务（旧 task 的连接已断开）
+    // Create a new mmproj download task (the connection of the old task has been closed)
     final mmprojTaskId = '$modelId-mmproj';
     final mmprojTask = DownloadTask(
       modelId: mmprojTaskId,
@@ -958,11 +958,11 @@ class ModelRepository {
     mmprojTask.onStatus = (s) => onStatus?.call('visualProjectorPrefix'.trParams({'status': s}));
     mmprojTask.onStateChanged = onStateChanged;
     
-    // 下载 mmproj（会自动检测 .download 临时文件进行断点续传）
+    // Download the mmproj (automatically detects the .download temporary file to resume)
     return mmprojTask.start();
   }
 
-  /// 仅下载 vocoder 文件（主模型已存在但 vocoder 缺失时使用）
+  /// Download only the vocoder file (used when the main model exists but the vocoder is missing)
   Future<DownloadResult> downloadVocoderOnly({
     required String modelId,
     required String vocoderUrl,
@@ -970,7 +970,7 @@ class ModelRepository {
     void Function(String status)? onStatus,
     void Function(DownloadState state)? onStateChanged,
   }) async {
-    // 已存在可用 vocoder（本模型专属文件或旧版共享文件）则直接返回
+    // Return directly if a usable vocoder (the model-specific file or the shared file of an old version) already exists
     final existingVocoder =
         await getVocoderPath(modelId, vocoderUrl: vocoderUrl);
     if (existingVocoder != null) {
@@ -978,7 +978,7 @@ class ModelRepository {
     }
 
     final modelsDir = await getModelsDirectory();
-    // 按模型专属命名保存，避免多个 TTS 模型共享同一文件产生下载/删除冲突
+    // Save under the model-specific name, to avoid download/delete conflicts when several TTS models share one file
     final vocoderFilePath = path.join(modelsDir, '$modelId-vocoder.gguf');
 
     onStatus?.call('downloadingVocoderStatus'.tr);
@@ -998,33 +998,33 @@ class ModelRepository {
     return vocoderTask.start();
   }
   
-  /// 暂停下载
+  /// Pause the download
   /// 
-  /// 同时暂停主模型和 mmproj/vocoder 的下载任务（如果存在）
+  /// Pause the download tasks of the main model and the mmproj/vocoder together (if they exist)
   Future<void> pauseDownload(String modelId) async {
     final task = _downloadTasks[modelId];
     if (task != null && task.canPause) {
       await task.pause();
     }
-    // VL 模型：同时暂停 mmproj 下载任务
+    // VL model: also pause the mmproj download task
     final mmprojTask = _downloadTasks['$modelId-mmproj'];
     if (mmprojTask != null && mmprojTask.canPause) {
       await mmprojTask.pause();
     }
-    // TTS 模型：同时暂停 vocoder 下载任务
+    // TTS model: also pause the vocoder download task
     final vocoderTask = _downloadTasks['$modelId-vocoder'];
     if (vocoderTask != null && vocoderTask.canPause) {
       await vocoderTask.pause();
     }
   }
   
-  /// 继续下载
+  /// Resume the download
   /// 
-  /// 返回下载结果 Future，需要重新设置回调
-  /// 对于 VLM 模型，支持两种恢复场景：
-  /// 1. 主模型暂停 -> 恢复主模型，完成后继续下载 mmproj
-  /// 2. 主模型已完成，mmproj 暂停 -> 直接恢复 mmproj
-  /// 对于 TTS 模型，同理支持 vocoder 的恢复
+  /// Returns the Future of the download result; the callbacks must be set again
+  /// For VLM models, two resume scenarios are supported:
+  /// 1. main model paused -> resume the main model, then continue downloading the mmproj after it finishes
+  /// 2. main model finished, mmproj paused -> resume the mmproj directly
+  /// For TTS models, resuming the vocoder is supported in the same way
   Future<DownloadResult> resumeDownload({
     required String modelId,
     String? mmprojUrl,
@@ -1045,7 +1045,7 @@ class ModelRepository {
     final mmprojWeight = hasMmproj ? (mmprojSizeGB ?? 0.5) / totalSize : 0.0;
     final vocoderWeight = hasVocoder ? (vocoderSizeGB ?? 0.3) / totalSize : 0.0;
 
-    // 检查是否有暂停中的 vocoder 任务（主模型已完成，vocoder 被暂停的场景）
+    // Check whether there is a paused vocoder task (the scenario where the main model has finished and the vocoder was paused)
     final vocoderTaskId = '$modelId-vocoder';
     final existingVocoderTask = _downloadTasks[vocoderTaskId];
     if (hasVocoder && existingVocoderTask != null && existingVocoderTask.canResume) {
@@ -1065,7 +1065,7 @@ class ModelRepository {
       return DownloadResult(success: false, error: 'vocoderDownloadFailed'.trParams({'error': vocoderResult.error ?? ''}));
     }
     
-    // 检查是否有暂停中的 mmproj 任务（主模型已完成，mmproj 被暂停的场景）
+    // Check whether there is a paused mmproj task (the scenario where the main model has finished and the mmproj was paused)
     final mmprojTaskId = '$modelId-mmproj';
     final existingMmprojTask = _downloadTasks[mmprojTaskId];
     if (hasMmproj && existingMmprojTask != null && existingMmprojTask.canResume) {
@@ -1092,7 +1092,7 @@ class ModelRepository {
       );
     }
     
-    // 常规场景：恢复主模型下载
+    // Normal scenario: resume the main model download
     final task = _downloadTasks[modelId];
     if (task == null) {
       return DownloadResult(success: false, error: 'downloadTaskNotExist'.tr);
@@ -1101,7 +1101,7 @@ class ModelRepository {
       return DownloadResult(success: false, error: 'downloadResumeNotSupported'.tr);
     }
     
-    // 重新设置回调（调整进度以反映总进度）
+    // Set the callbacks again (progress is adjusted to reflect the total progress)
     final hasExtra = hasMmproj || hasVocoder;
     task.onProgress = hasExtra 
         ? (p) => onProgress?.call(p * modelWeight)
@@ -1115,7 +1115,7 @@ class ModelRepository {
     int totalSizeBytes = result.sizeBytes ?? 0;
     double completedWeight = modelWeight;
 
-    // 如果主模型下载成功且需要下载 mmproj
+    // If the main model downloaded successfully and the mmproj must be downloaded
     if (hasMmproj) {
       final modelsDir = await getModelsDirectory();
       final mmprojFileName = '$modelId-mmproj.gguf';
@@ -1150,13 +1150,13 @@ class ModelRepository {
       completedWeight += mmprojWeight;
     }
 
-    // 如果主模型（+mmproj）下载成功且需要下载 vocoder
+    // If the main model (+mmproj) downloaded successfully and the vocoder must be downloaded
     if (hasVocoder) {
       final modelsDir = await getModelsDirectory();
-      // 按模型专属命名保存，避免多个 TTS 模型共享同一文件产生下载/删除冲突
+      // Save under the model-specific name, to avoid download/delete conflicts when several TTS models share one file
       final vocoderFilePath = path.join(modelsDir, '$modelId-vocoder.gguf');
 
-      // 已存在可用 vocoder（本模型专属文件或旧版共享文件）时跳过下载
+      // Skip the download when a usable vocoder already exists (the model-specific file or the shared file of an old version)
       if (await getVocoderPath(modelId, vocoderUrl: vocoderUrl) == null) {
         onStatus?.call('downloadingVocoderStatus'.tr);
 
@@ -1196,24 +1196,24 @@ class ModelRepository {
     return result;
   }
   
-  /// 取消下载
+  /// Cancel the download
   /// 
-  /// 取消后会删除已下载的临时文件
-  /// 同时取消主模型和 mmproj/vocoder 的下载任务（如果存在）
+  /// After cancelling, the downloaded temporary files are deleted
+  /// Cancel the download tasks of the main model and the mmproj/vocoder together (if they exist)
   Future<void> cancelDownload(String modelId) async {
     final task = _downloadTasks[modelId];
     if (task != null && task.canCancel) {
       await task.cancel();
       _downloadTasks.remove(modelId);
     }
-    // VL 模型：同时取消 mmproj 下载任务
+    // VL model: also cancel the mmproj download task
     final mmprojTaskId = '$modelId-mmproj';
     final mmprojTask = _downloadTasks[mmprojTaskId];
     if (mmprojTask != null && mmprojTask.canCancel) {
       await mmprojTask.cancel();
       _downloadTasks.remove(mmprojTaskId);
     }
-    // TTS 模型：同时取消 vocoder 下载任务
+    // TTS model: also cancel the vocoder download task
     final vocoderTaskId = '$modelId-vocoder';
     final vocoderTask = _downloadTasks[vocoderTaskId];
     if (vocoderTask != null && vocoderTask.canCancel) {
@@ -1222,17 +1222,17 @@ class ModelRepository {
     }
   }
   
-  /// 获取下载任务状态
+  /// Get the download task status
   DownloadTask? getDownloadTask(String modelId) {
     return _downloadTasks[modelId];
   }
   
-  /// 获取下载状态
+  /// Get the download state
   DownloadState? getDownloadState(String modelId) {
     return _downloadTasks[modelId]?.state;
   }
   
-  /// 获取所有活跃的下载任务（正在下载或已暂停）
+  /// Get all active download tasks (downloading or paused)
   Map<String, DownloadTask> getActiveDownloadTasks() {
     final active = <String, DownloadTask>{};
     for (final entry in _downloadTasks.entries) {
@@ -1244,15 +1244,15 @@ class ModelRepository {
     return active;
   }
 
-  // ===== 下载状态持久化 =====
+  // ===== Download state persistence =====
 
-  /// 获取下载状态持久化文件路径
+  /// Get the path of the download state persistence file
   Future<String> _getDownloadStatePath() async {
     final modelsDir = await getModelsDirectory();
     return path.join(modelsDir, '.download_states.json');
   }
 
-  /// 保存下载状态到磁盘
+  /// Save the download state to disk
   Future<void> saveDownloadState({
     required String modelId,
     required String downloadUrl,
@@ -1297,7 +1297,7 @@ class ModelRepository {
     }
   }
 
-  /// 从磁盘移除指定模型的下载状态
+  /// Remove the download state of the given model from disk
   Future<void> removeDownloadState(String modelId) async {
     try {
       final statePath = await _getDownloadStatePath();
@@ -1315,10 +1315,10 @@ class ModelRepository {
     }
   }
 
-  /// 获取所有持久化的中断下载状态
+  /// Get all persisted interrupted download states
   /// 
-  /// 在 controller 初始化时调用，恢复上次进程关闭前未完成的下载
-  /// 只返回磁盘上存在 .download 临时文件的条目（说明确实有部分数据）
+  /// Called when the controller initializes, to resume downloads that were unfinished before the process last shut down
+  /// Only return entries whose .download temporary file exists on disk (meaning there is indeed partial data)
   Future<List<PersistedDownloadState>> getInterruptedDownloads() async {
     try {
       final statePath = await _getDownloadStatePath();
@@ -1336,14 +1336,14 @@ class ModelRepository {
         final data = entry.value as Map<String, dynamic>;
         final modelId = data['modelId'] as String;
 
-        // 检查模型是否已经下载完成（.gguf 文件存在则无需恢复）
+        // Check whether the model has already been downloaded (if the .gguf file exists there is no need to resume)
         final ggufPath = path.join(modelsDir, '$modelId.gguf');
         final binPath = path.join(modelsDir, '$modelId.bin');
         if (await File(ggufPath).exists() || await File(binPath).exists()) {
           continue;
         }
 
-        // 检查 .download 临时文件是否存在
+        // Check whether the .download temporary file exists
         final tempPath = path.join(modelsDir, '$modelId.gguf.download');
         final tempFile = File(tempPath);
         int actualDownloaded = 0;
@@ -1352,7 +1352,7 @@ class ModelRepository {
           actualDownloaded = stat.size;
         }
 
-        // 临时文件不存在也可恢复（从0开始下载），只要有持久化记录
+        // It can still be resumed when the temporary file does not exist (download from 0) as long as there is a persisted record
         final totalBytes = data['totalBytes'] as int? ?? 0;
         final realProgress = totalBytes > 0 && actualDownloaded > 0
             ? actualDownloaded / totalBytes
@@ -1377,7 +1377,7 @@ class ModelRepository {
     }
   }
 
-  /// 删除模型（同时删除关联的 mmproj / vocoder 文件）
+  /// Delete a model (also deletes the associated mmproj / vocoder files)
   Future<bool> deleteModel(String modelId, {String? vocoderUrl}) async {
     final modelPath = await getModelPath(modelId);
     if (modelPath == null) return false;
@@ -1385,15 +1385,15 @@ class ModelRepository {
     try {
       await File(modelPath).delete();
       
-      // 删除关联的 mmproj 文件（VL 模型、多模态嵌入模型等）
+      // Delete the associated mmproj file (VL models, multimodal embedding models, etc.)
       final mmprojPath = await getMmprojPath(modelId);
       if (mmprojPath != null) {
         await File(mmprojPath).delete();
       }
 
-      // 删除关联的 vocoder 文件（TTS 模型）
-      // 模型专属命名的文件可直接删除；旧版共享命名（URL 原始文件名）的
-      // 文件可能被其他已下载的 TTS 模型引用，仅在无其他引用时删除
+      // Delete the associated vocoder file (TTS models)
+      // Files with the model-specific name can be deleted directly; files with the old shared name (the original URL file name)
+      // may be referenced by other downloaded TTS models, so they are only deleted when there are no other references
       final modelsDir = await getModelsDirectory();
       final ownVocoder = File(path.join(modelsDir, '$modelId-vocoder.gguf'));
       if (await ownVocoder.exists()) {
@@ -1414,8 +1414,8 @@ class ModelRepository {
     }
   }
 
-  /// 检查除 [excludeModelId] 外，是否还有其他已下载的内置模型引用
-  /// 同一个按 URL 命名的 vocoder 文件（旧版共享文件的删除保护）
+  /// Check whether, besides [excludeModelId], any other downloaded built-in model references
+  /// the same URL-named vocoder file (deletion protection for the shared file of old versions)
   Future<bool> _isVocoderSharedByOthers(
       String excludeModelId, String vocoderUrl) async {
     final fileName = _fileNameFromUrl(vocoderUrl);
@@ -1430,7 +1430,7 @@ class ModelRepository {
     return false;
   }
 
-  /// 获取模型文件大小（人类可读格式）
+  /// Get the model file size (human-readable format)
   String formatFileSize(int bytes) {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
@@ -1440,25 +1440,25 @@ class ModelRepository {
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
-  /// 校验模型文件（基本校验）
+  /// Validate the model file (basic validation)
   /// 
-  /// 支持 GGUF 格式（llama.cpp）和 GGML 格式（whisper.cpp）
+  /// Supports the GGUF format (llama.cpp) and the GGML format (whisper.cpp)
   Future<bool> validateModel(String filePath) async {
     final file = File(filePath);
     if (!await file.exists()) return false;
 
-    // 检查文件大小（至少 10MB，whisper tiny 模型约 75MB）
+    // Check the file size (at least 10MB; the whisper tiny model is about 75MB)
     final stat = await file.stat();
     if (stat.size < 10 * 1024 * 1024) return false;
 
-    // 检查文件魔数
+    // Check the file magic number
     try {
       final raf = await file.open(mode: FileMode.read);
       final magic = await raf.read(4);
       await raf.close();
 
       if (magic.length == 4) {
-        // GGUF 魔数: "GGUF" (0x47475546) - llama.cpp 模型
+        // GGUF magic number: "GGUF" (0x47475546) - llama.cpp models
         if (magic[0] == 0x47 &&
             magic[1] == 0x47 &&
             magic[2] == 0x55 &&
@@ -1466,7 +1466,7 @@ class ModelRepository {
           return true;
         }
         
-        // GGML 魔数: "ggml" (0x67676D6C) - whisper.cpp 旧格式模型
+        // GGML magic number: "ggml" (0x67676D6C) - old-format whisper.cpp models
         if (magic[0] == 0x67 &&
             magic[1] == 0x67 &&
             magic[2] == 0x6D &&
@@ -1474,15 +1474,15 @@ class ModelRepository {
           return true;
         }
         
-        // whisper.cpp 模型的其他魔数变体
-        // 有些 whisper 模型使用不同的魔数，这里放宽检查
-        // 只要文件足够大且扩展名正确，就认为有效
+        // Other magic number variants of whisper.cpp models
+        // Some whisper models use different magic numbers, so the check is relaxed here
+        // As long as the file is large enough and has the right extension, it is considered valid
         if (filePath.endsWith('.gguf') || filePath.endsWith('.bin')) {
           return true;
         }
       }
     } catch (e) {
-      // 读取失败，但如果文件存在且足够大，仍然允许导入
+      // Reading failed, but if the file exists and is large enough, importing is still allowed
       if (filePath.endsWith('.gguf') || filePath.endsWith('.bin')) {
         return true;
       }
@@ -1491,9 +1491,9 @@ class ModelRepository {
     return false;
   }
 
-  /// 从文件名解析模型 ID
+  /// Parse the model ID from the file name
   String _parseModelId(String fileName) {
-    // 移除扩展名（.gguf 或 .bin）
+    // Remove the extension (.gguf or .bin)
     var id = fileName;
     if (id.endsWith('.gguf')) {
       id = id.substring(0, id.length - 5);
@@ -1503,39 +1503,39 @@ class ModelRepository {
     return id;
   }
 
-  /// 获取模型文件名（保留原始扩展名）
+  /// Get the model file name (keeping the original extension)
   /// 
-  /// [modelId] 模型 ID
-  /// [originalFileName] 原始文件名（可选，用于保留原始扩展名）
+  /// [modelId] model ID
+  /// [originalFileName] original file name (optional, used to keep the original extension)
   String _getModelFileName(String modelId, {String? originalFileName}) {
-    // 如果已有扩展名，直接返回
+    // If it already has an extension, return it directly
     if (modelId.endsWith('.gguf') || modelId.endsWith('.bin')) {
       return modelId;
     }
-    // 根据原始文件名决定扩展名
+    // Decide the extension from the original file name
     if (originalFileName != null && originalFileName.endsWith('.bin')) {
       return '$modelId.bin';
     }
-    // 默认使用 .gguf
+    // Use .gguf by default
     return '$modelId.gguf';
   }
 
-  /// 导入模型文件
+  /// Import a model file
   ///
-  /// 将外部模型文件拷贝到模型存储目录，并写入与本地模型结构对齐的完整元数据。
-  /// 调用方应在调用前通过 UI 收集 `task / displayName / alias /
-  /// inputModalities / outputModalities / capabilities`，并按需附带
-  /// `mmprojPath / vocoderPath` 文件路径，这些字段会一起拷贝并持久化。
+  /// Copies an external model file into the model storage directory and writes complete metadata aligned with the local model structure.
+  /// The caller should collect `task / displayName / alias /
+  /// inputModalities / outputModalities / capabilities` through the UI before calling, and attach
+  /// the `mmprojPath / vocoderPath` file paths when needed; these fields are copied and persisted together.
   ///
-  /// [sourcePath] 主模型源文件路径
-  /// [task] 任务类型
-  /// [customName] 自定义模型 ID（可选，默认根据文件名推导）
-  /// [displayName] 显示名（默认空字符串，回退到模型 ID）
-  /// [alias] API 别名（默认空字符串，未填写时保持为空）
-  /// [inputModalities] / [outputModalities] / [capabilities] 完整模型结构字段
-  /// [mmprojSourcePath] 可选：VLM / 多模态嵌入 mmproj 源文件路径
-  /// [vocoderSourcePath] 可选：TTS 模型的声码器源文件路径
-  /// [onProgress] 拷贝进度回调 (0.0 - 1.0)，覆盖主模型 + 附加文件的总体进度
+  /// [sourcePath] path of the main model source file
+  /// [task] task type
+  /// [customName] custom model ID (optional, derived from the file name by default)
+  /// [displayName] display name (empty string by default, falls back to the model ID)
+  /// [alias] API alias (empty string by default, stays empty when not filled in)
+  /// [inputModalities] / [outputModalities] / [capabilities] complete model structure fields
+  /// [mmprojSourcePath] optional: source file path of the VLM / multimodal embedding mmproj
+  /// [vocoderSourcePath] optional: source file path of the vocoder of a TTS model
+  /// [onProgress] copy progress callback (0.0 - 1.0), covering the overall progress of the main model + additional files
   Future<ImportResult> importModel({
     required String sourcePath,
     required ModelTask task,
@@ -1558,7 +1558,7 @@ class ModelRepository {
       return ImportResult(success: false, error: 'sourceFileNotExist'.tr);
     }
 
-    // 验证模型文件格式（支持 GGUF 和 GGML）
+    // Validate the model file format (supports GGUF and GGML)
     final isValid = await validateModel(sourcePath);
     if (!isValid) {
       return ImportResult(success: false, error: 'invalidModelFormat'.tr);
@@ -1578,7 +1578,7 @@ class ModelRepository {
       );
     }
 
-    // 估算总字节数（主 + mmproj + vocoder），用于跨文件计算综合进度
+    // Estimate the total number of bytes (main + mmproj + vocoder), used to compute the combined progress across files
     final mainBytes = (await sourceFile.stat()).size;
     int mmprojBytes = 0;
     int vocoderBytes = 0;
@@ -1615,17 +1615,17 @@ class ModelRepository {
     String? finalVocoderPath;
 
     try {
-      // 1. 主模型
+      // 1. main model
       onStatus?.call('importingMainModel');
       await copyWithProgress(sourcePath, targetPath);
 
-      // 2. mmproj（仅当显式提供）
+      // 2. mmproj (only when explicitly provided)
       if (mmprojSourcePath != null && mmprojSourcePath.isNotEmpty) {
         onStatus?.call('importingProjectorFile');
         final mmprojTargetName = '$modelId-mmproj.gguf';
         final mmprojTargetPath = path.join(modelsDir, mmprojTargetName);
         if (await File(mmprojTargetPath).exists()) {
-          // 清理已拷贝的主模型，避免遗留半成品
+          // Clean up the copied main model to avoid leaving a half-finished product behind
           await File(targetPath).delete();
           return ImportResult(
             success: false,
@@ -1636,7 +1636,7 @@ class ModelRepository {
         finalMmprojPath = mmprojTargetPath;
       }
 
-      // 3. vocoder（仅当显式提供）
+      // 3. vocoder (only when explicitly provided)
       if (vocoderSourcePath != null && vocoderSourcePath.isNotEmpty) {
         onStatus?.call('importingVocoderFile');
         final vocoderTargetName = '$modelId-vocoder.gguf';
@@ -1655,7 +1655,7 @@ class ModelRepository {
         finalVocoderPath = vocoderTargetPath;
       }
 
-      // 4. 持久化元数据
+      // 4. persist the metadata
       await saveImportedModelMeta(
         modelId: modelId,
         task: task,
@@ -1690,7 +1690,7 @@ class ModelRepository {
     }
   }
 
-  /// 保存导入模型的元数据（写入 Hive [HiveStorage.importedModelsBox]）
+  /// Save the metadata of an imported model (written to Hive [HiveStorage.importedModelsBox])
   Future<void> saveImportedModelMeta({
     required String modelId,
     required ModelTask task,
@@ -1728,7 +1728,7 @@ class ModelRepository {
     );
   }
 
-  /// 获取所有导入模型的元数据
+  /// Get the metadata of all imported models
   Future<Map<String, ImportedModelMeta>> getImportedModelsMeta() async {
     try {
       final box = HiveStorage.importedModelsBox;
@@ -1760,12 +1760,12 @@ class ModelRepository {
     }
   }
 
-  /// 获取指定模型的上下文长度（--ctx-size），未设置时返回 null 表示使用默认值
+  /// Get the context length (--ctx-size) of the given model; returns null when not set, meaning the default is used
   Future<int?> getModelContextSize(String modelId) async {
     return HiveStorage.modelContextSizesBox.get(modelId);
   }
 
-  /// 获取所有模型的 ctx-size 配置
+  /// Get the ctx-size configuration of all models
   Future<Map<String, int>> getAllModelContextSizes() async {
     final box = HiveStorage.modelContextSizesBox;
     final out = <String, int>{};
@@ -1776,12 +1776,12 @@ class ModelRepository {
     return out;
   }
 
-  /// 设置指定模型的上下文长度（--ctx-size），启动时生效
+  /// Set the context length (--ctx-size) of the given model, effective at startup
   Future<void> setModelContextSize(String modelId, int contextSize) async {
     await HiveStorage.modelContextSizesBox.put(modelId, contextSize);
   }
 
-  /// 删除导入模型的元数据
+  /// Delete the metadata of an imported model
   Future<void> removeImportedModelMeta(String modelId) async {
     try {
       await HiveStorage.importedModelsBox.delete(modelId);
@@ -1790,7 +1790,7 @@ class ModelRepository {
     }
   }
 
-  // 任务类型到配置文件路径的映射
+  // Mapping from task type to configuration file path
   static const Map<ModelTask, String> _taskFiles = {
     ModelTask.chat: 'assets/data/models/chat.json',
     ModelTask.embedding: 'assets/data/models/embedding.json',
@@ -1799,15 +1799,15 @@ class ModelRepository {
     ModelTask.decision: 'assets/data/models/decision.json',
   };
 
-  // 按任务缓存已加载的内置模型列表
+  // Loaded built-in model lists cached by task
   Map<ModelTask, List<ModelSource>>? _builtinModelsCacheByTask;
   
-  // 合并后的所有模型缓存
+  // Cache of all merged models
   List<ModelSource>? _builtinModelsCache;
   
-  /// 获取指定任务类型的内置模型列表
+  /// Get the list of built-in models of the given task type
   ///
-  /// 从对应的 assets/data/models/<task>.json 加载模型配置；首次加载后缓存。
+  /// Loads the model configuration from the corresponding assets/data/models/<task>.json; cached after the first load.
   Future<List<ModelSource>> getBuiltinModelsByTask(ModelTask task) async {
     _builtinModelsCacheByTask ??= {};
 
@@ -1837,9 +1837,9 @@ class ModelRepository {
     }
   }
 
-  /// 获取所有内置模型列表
+  /// Get the list of all built-in models
   ///
-  /// 合并加载所有任务类型的模型配置文件，首次加载后会缓存结果。
+  /// Loads and merges the model configuration files of all task types; the result is cached after the first load.
   Future<List<ModelSource>> getBuiltinModels() async {
     if (_builtinModelsCache != null) {
       return _builtinModelsCache!;
@@ -1859,43 +1859,43 @@ class ModelRepository {
     }
   }
 
-  /// 清除内置模型缓存（用于热重载或更新后刷新）
+  /// Clear the built-in model cache (used to refresh after a hot reload or an update)
   void clearBuiltinModelsCache() {
     _builtinModelsCache = null;
     _builtinModelsCacheByTask = null;
   }
 
-  /// 获取过滤和排序后的模型列表
+  /// Get the filtered and sorted model list
   /// 
-  /// 根据系统能力过滤不兼容的模型，并按推荐分数排序
+  /// Filters out incompatible models according to the system capability and sorts by recommendation score
   /// 
-  /// 参数:
-  ///   systemInfo: 系统信息（可选，为空时自动获取）
+  /// Parameters:
+  ///   systemInfo: system information (optional, obtained automatically when empty)
   /// 
-  /// 返回: 过滤和排序后的 ModelSource 列表
+  /// Returns: the filtered and sorted list of ModelSource
   Future<List<ModelSource>> getFilteredAndSortedModels({
     SystemInfo? systemInfo,
   }) async {
-    // 1. 获取系统信息
+    // 1. get the system information
     systemInfo ??= await SystemInfoService.instance.getSystemInfo();
     final capability = SystemCapability.fromSystemInfo(systemInfo);
     
-    // 2. 获取内置模型列表（异步）
+    // 2. get the list of built-in models (async)
     final allModels = await getBuiltinModels();
     
-    // 3. 过滤：只保留内存足够的模型
+    // 3. filter: keep only models with enough memory
     final filtered = allModels.where((m) => m.minRAMGB <= capability.ramGB).toList();
     
-    // 4. 计算推荐分数并排序
+    // 4. compute the recommendation score and sort
     final scored = filtered.map((m) {
       final score = _calculateRecommendationScore(m, capability);
       return _ScoredModel(model: m, score: score);
     }).toList();
     
-    // 按分数降序排序
+    // Sort by score in descending order
     scored.sort((a, b) => b.score.compareTo(a.score));
     
-    // 打印推荐分数日志（明细级：该方法被模型列表接口高频调用，避免 INFO 刷屏）
+    // Print the recommendation score log (detail level: this method is called frequently by the model list API, to avoid flooding INFO)
     _logger.fine('系统内存: ${capability.ramGB.toStringAsFixed(1)} GB, Backend: ${capability.backend.displayName}');
     _logger.fine('过滤后 ${scored.length}/${allModels.length} 个模型，按推荐分数排序:');
     for (int i = 0; i < scored.length; i++) {
@@ -1906,13 +1906,13 @@ class ModelRepository {
     return scored.map((s) => s.model).toList();
   }
 
-  /// 获取全量内置模型（不按系统内存过滤，不按评分排序）
+  /// Get all built-in models (not filtered by system memory, not sorted by score)
   /// 
-  /// 按模型类型分组后按名称排序，不依赖本机性能或评分
+  /// Group by model type and then sort by name, independent of machine performance or score
   Future<List<ModelSource>> getAllSortedModels() async {
     final allModels = await getBuiltinModels();
 
-    // 按任务类型分组后按名称排序
+    // Group by task type and then sort by name
     allModels.sort((a, b) {
       final typeCompare = a.task.index.compareTo(b.task.index);
       if (typeCompare != 0) return typeCompare;
@@ -1924,35 +1924,35 @@ class ModelRepository {
     return allModels;
   }
 
-  /// 计算模型推荐分数
+  /// Compute the model recommendation score
   /// 
-  /// 评分原则：在能运行的前提下，性能越强的模型排在前面
-  /// - 模型能力分（40分）：参数量越大越好
-  /// - 量化质量分（25分）：量化精度越高越好
-  /// - 内存安全分（20分）：有足够余量保证流畅运行
-  /// - 加速支持分（15分）：Metal/CUDA 等硬件加速
+  /// Scoring principle: among models that can run, the stronger the performance the higher it ranks
+  /// - model capability score (40 points): the more parameters the better
+  /// - quantization quality score (25 points): the higher the quantization precision the better
+  /// - memory safety score (20 points): enough headroom to run smoothly
+  /// - acceleration support score (15 points): hardware acceleration such as Metal/CUDA
   double _calculateRecommendationScore(ModelSource model, SystemCapability capability) {
     double score = 0;
     
-    // 估算实际内存占用
+    // Estimate the actual memory usage
     final estimatedRAM = MemoryEstimator.estimate(
       paramsB: model.paramsB,
       quantization: model.quantization,
     );
     final ramMargin = capability.ramGB - estimatedRAM;
     
-    // 如果内存不足，直接返回低分
+    // If memory is insufficient, return a low score directly
     if (ramMargin < 2.0) {
       return 10.0;
     }
     
-    // 1. 模型能力分（40分）- 参数量越大越好，体现模型性能
-    // 使用对数缩放，避免超大模型分数过高
-    // 1.7B -> ~8分, 4B -> ~16分, 8B -> ~24分, 14B -> ~30分, 32B -> ~36分, 72B -> ~40分
+    // 1. model capability score (40 points) - the more parameters the better, reflecting model performance
+    // Use logarithmic scaling to avoid excessively high scores for very large models
+    // 1.7B -> ~8 points, 4B -> ~16 points, 8B -> ~24 points, 14B -> ~30 points, 32B -> ~36 points, 72B -> ~40 points
     final paramsScore = (10 * math.log(1 + (model.paramsB).clamp(1, 100)) / math.ln2).clamp(0, 40);
     score += paramsScore;
     
-    // 2. 量化质量分（25分）- 精度越高越好
+    // 2. quantization quality score (25 points) - the higher the precision the better
     double quantScore = 0;
     switch (model.quantization) {
       case 'FP16':
@@ -1989,8 +1989,8 @@ class ModelRepository {
     }
     score += quantScore;
     
-    // 3. 内存安全分（20分）- 有足够余量即可
-    // 余量 >= 30% 满分，余量越少分数越低
+    // 3. memory safety score (20 points) - enough headroom is sufficient
+    // Headroom >= 30% gets the full score; the less headroom, the lower the score
     final ramMarginRatio = ramMargin / capability.ramGB;
     double ramScore = 0;
     if (ramMarginRatio >= 0.3) {
@@ -2006,16 +2006,16 @@ class ModelRepository {
     }
     score += ramScore;
     
-    // 4. 加速支持分（15分）
+    // 4. acceleration support score (15 points)
     double accelScore = 0;
     if (capability.backend == Backend.metal) {
-      accelScore = 15; // Metal 加速（Apple Silicon）
+      accelScore = 15; // Metal acceleration (Apple Silicon)
     } else if (capability.backend == Backend.cuda) {
-      accelScore = 15; // CUDA 加速
+      accelScore = 15; // CUDA acceleration
     } else if (capability.hasSIMD) {
-      accelScore = 8; // SIMD 加速
+      accelScore = 8; // SIMD acceleration
     } else {
-      accelScore = 3; // 纯 CPU
+      accelScore = 3; // Pure CPU
     }
     score += accelScore;
     
@@ -2024,7 +2024,7 @@ class ModelRepository {
 
 }
 
-/// 带分数的模型（内部使用）
+/// Model with a score (internal use)
 class _ScoredModel {
   final ModelSource model;
   final double score;
@@ -2032,7 +2032,7 @@ class _ScoredModel {
   _ScoredModel({required this.model, required this.score});
 }
 
-/// 本地模型信息
+/// Local model information
 class LocalModelInfo {
   final String filePath;
   final String fileName;
@@ -2053,13 +2053,13 @@ class LocalModelInfo {
   }
 }
 
-/// 下载结果
+/// Download result
 class DownloadResult {
   final bool success;
   final String? error;
   final String? filePath;
   final int? sizeBytes;
-  final bool cancelled;  // 是否被用户取消
+  final bool cancelled;  // Whether it was cancelled by the user
 
   const DownloadResult({
     required this.success,
@@ -2070,7 +2070,7 @@ class DownloadResult {
   });
 }
 
-/// 导入结果
+/// Import result
 class ImportResult {
   final bool success;
   final String? error;
@@ -2087,11 +2087,11 @@ class ImportResult {
   });
 }
 
-/// 导入模型元数据
+/// Imported model metadata
 ///
-/// 字段镜像 [ImportedModelRecord]，所有附加配置项（input/output 模态、
-/// 能力、displayName/alias、mmproj/vocoder 文件路径）一并保留，
-/// 便于 [ModelInfo] 在重新加载时还原完整结构。
+/// The fields mirror [ImportedModelRecord]; all additional configuration items (input/output modalities,
+/// capabilities, displayName/alias, mmproj/vocoder file paths) are kept together,
+/// so that [ModelInfo] can restore the complete structure when reloaded.
 class ImportedModelMeta {
   final String modelId;
   final ModelTask task;
@@ -2126,7 +2126,7 @@ class ImportedModelMeta {
   });
 }
 
-/// 持久化的下载状态（用于进程重启后恢复）
+/// Persisted download state (used to resume after a process restart)
 class PersistedDownloadState {
   final String modelId;
   final String downloadUrl;
@@ -2149,7 +2149,7 @@ class PersistedDownloadState {
   });
 }
 
-/// 模型下载源
+/// Model download source
 class ModelSource {
   final String id;
   final String name;
@@ -2161,40 +2161,40 @@ class ModelSource {
   final String downloadUrl;
   final String? repoId;
 
-  final double paramsB;     // 参数量（B）
-  final double minRAMGB;    // 最小运行内存
+  final double paramsB;     // Number of parameters (B)
+  final double minRAMGB;    // Minimum runtime memory
 
-  /// 模型任务类型（取代旧的 `type` 字段）
+  /// Model task type (replaces the old `type` field)
   final ModelTask task;
 
-  /// 提供方（如 Alibaba / OpenAI / Meta），可空字符串
+  /// Provider (such as Alibaba / OpenAI / Meta), may be an empty string
   final String provider;
 
-  /// 输入模态
+  /// Input modalities
   final List<Modality> inputModalities;
 
-  /// 输出模态
+  /// Output modalities
   final List<Modality> outputModalities;
 
-  /// 模型能力（vision / tool_call / stream）
+  /// Model capabilities (vision / tool_call / stream)
   final ModelCapabilities capabilities;
 
-  /// 上下文长度（来自 JSON `context_size`），默认 4096
+  /// Context length (from JSON `context_size`), default 4096
   final int contextSize;
 
-  /// 单次最大输出 token 数的上限（来自 JSON `max_output_tokens`），暂不支持用户修改。
+  /// Upper bound of the maximum output tokens per request (from JSON `max_output_tokens`); user modification is not supported for now.
   ///
-  /// 只有 chat 模型才会配置：可手工改成模型官方的最大生成长度，对外值是它与
-  /// 按当前上下文推算的默认值的较小者（见 `localMaxOutputTokens`）。
-  /// embedding / asr / tts / decision 不生成文本，不配置、不对外返回；
-  /// 未配置为 null，不再默认等于 [contextSize]。
+  /// Only chat models are configured: it can be changed by hand to the model's official maximum generation length, and the externally exposed value is the smaller of it and
+  /// the default derived from the current context (see `localMaxOutputTokens`).
+  /// embedding / asr / tts / decision do not generate text, so it is not configured and not returned externally;
+  /// when not configured it is null and no longer defaults to [contextSize].
   final int? maxOutputTokens;
 
-  // VLM 模型的多模态投影器（mmproj）
+  // Multimodal projector (mmproj) of a VLM model
   final String? mmprojUrl;
   final double? mmprojSizeGB;
 
-  // TTS 模型的声码器（vocoder）
+  // Vocoder of a TTS model
   final String? vocoderUrl;
   final double? vocoderSizeGB;
 
@@ -2223,16 +2223,16 @@ class ModelSource {
     this.vocoderSizeGB,
   });
 
-  /// 是否需要 mmproj 文件（VLM 模型）
+  /// Whether an mmproj file is needed (VLM models)
   bool get needsMmproj => mmprojUrl != null && mmprojUrl!.isNotEmpty;
 
-  /// 是否需要 vocoder 文件（TTS 模型）
+  /// Whether a vocoder file is needed (TTS models)
   bool get needsVocoder => vocoderUrl != null && vocoderUrl!.isNotEmpty;
 
-  /// 总下载大小（主模型 + mmproj + vocoder）
+  /// Total download size (main model + mmproj + vocoder)
   double get totalSizeGB => sizeGB + (mmprojSizeGB ?? 0) + (vocoderSizeGB ?? 0);
 
-  /// 从 JSON 创建 ModelSource
+  /// Create a ModelSource from JSON
   factory ModelSource.fromJson(Map<String, dynamic> json, {String? mirror}) {
     String downloadUrl = json['downloadUrl'] as String;
     if (mirror != null) {
@@ -2249,9 +2249,9 @@ class ModelSource {
       vocoderUrl = vocoderUrl.replaceAll('{mirror}', mirror);
     }
 
-    // 旧版本 schema 把视觉能力放在 `capabilities.vision`，新版本通过
-    // input modalities 里是否含 image 表达。这里在解析时合并：任一来源声明
-    // vision，都补一个 Modality.image 到输入侧，保持与新模型语义一致。
+    // The old schema put the vision capability in `capabilities.vision`, while the new version expresses it by whether the
+    // input modalities contain image. They are merged here when parsing: if either source declares
+    // vision, a Modality.image is added to the input side, keeping the semantics consistent with new models.
     final capabilitiesJson = json['capabilities'] as Map<String, dynamic>?;
     final legacyVision = ModelCapabilities.readLegacyVision(capabilitiesJson);
     final inputs = _parseModalities(json['input'] as List<dynamic>?);
@@ -2287,7 +2287,7 @@ class ModelSource {
     );
   }
 
-  /// 解析任务类型字符串（兼容旧 ModelTask 字符串）
+  /// Parse the task type string (compatible with old ModelTask strings)
   static ModelTask _parseTask(String? taskStr) {
     if (taskStr == null) return ModelTask.chat;
     switch (taskStr) {
@@ -2317,7 +2317,7 @@ class ModelSource {
     }
   }
 
-  /// 解析模态列表
+  /// Parse the modality list
   static List<Modality> _parseModalities(List<dynamic>? list) {
     if (list == null || list.isEmpty) return const [Modality.text];
     return list
@@ -2328,16 +2328,16 @@ class ModelSource {
 
   String get sizeDisplay => '${sizeGB.toStringAsFixed(1)} GB';
   
-  /// 估算运行时内存占用（GB）
+  /// Estimate the runtime memory usage (GB)
   double get estimatedRAM => MemoryEstimator.estimate(
     paramsB: paramsB,
     quantization: quantization,
   );
   
-  /// 模型别名（用于 API）
-  /// 从 id 中提取，去除量化后缀（如 -q4_k_m, -q8_0, _q4_k_m, _q8_0 等）
+  /// Model alias (used for the API)
+  /// Extracted from the id with the quantization suffix removed (such as -q4_k_m, -q8_0, _q4_k_m, _q8_0, etc.)
   String get alias {
-    // 匹配常见的量化后缀模式
+    // Match common quantization suffix patterns
     final quantPatterns = [
       RegExp(r'[-_](q[0-9]+_[0-9a-z_]+)$', caseSensitive: false),  // -q4_k_m, _q8_0
       RegExp(r'[-_](q[0-9]+)$', caseSensitive: false),              // -q4, _q8
@@ -2352,11 +2352,11 @@ class ModelSource {
     return result;
   }
   
-  /// 显示名称（界面显示用）
+  /// Display name (used in the UI)
   String get displayName => alias;
 }
 
-/// 目录不可访问异常
+/// Directory inaccessible exception
 class DirectoryNotAccessibleException implements Exception {
   final String directoryPath;
   

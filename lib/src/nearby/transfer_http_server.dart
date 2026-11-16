@@ -57,11 +57,11 @@ typedef TransferRequestHandler = Future<TransferDecision> Function(
   IncomingTransferRequest request,
 );
 
-/// 头像数据提供回调：返回头像的二进制数据和 MIME 类型。
-/// 返回 null 表示当前用户没有头像。
+/// Avatar data provider callback: returns the binary data and MIME type of the avatar.
+/// Returning null means the current user has no avatar.
 typedef AvatarProvider = Future<({List<int> bytes, String mimeType})?> Function();
 
-/// 配对请求信息
+/// Pairing request information
 class PairingRequest {
   final String fingerprint;
   final String alias;
@@ -98,7 +98,7 @@ class PairingRequest {
   );
 }
 
-/// 待处理的配对请求（附带 accept/decline 回调）
+/// Pending pairing request (with accept/decline callbacks)
 class PendingPairingRequest {
   final PairingRequest request;
   final void Function() accept;
@@ -111,22 +111,22 @@ class PendingPairingRequest {
   });
 }
 
-/// 配对请求回调：上层处理配对请求并返回是否同意
+/// Pairing request callback: the upper layer handles the pairing request and returns whether it is accepted
 typedef PairingRequestHandler = Future<bool> Function(PairingRequest request);
 
-/// 进行中的单个文件上传（接收侧）。
+/// A single file upload in progress (receiving side).
 ///
-/// 持有请求体订阅，使得会话被取消/清理时可以真正中止数据接收，
-/// 而不是等待发送方把剩余内容全部发完。
+/// Holds the request body subscription, so that when the session is cancelled/cleaned up the data reception can really be aborted,
+/// instead of waiting for the sender to send all the remaining content.
 class _ActiveUpload {
   StreamSubscription<List<int>>? subscription;
   bool aborted = false;
   DateTime lastActivity = DateTime.now();
 
-  /// 在请求体读完、出错或被中止时完成。
+  /// Completes when the request body is fully read, fails or is aborted.
   final Completer<void> done = Completer<void>();
 
-  /// 中止上传：停止读取请求体并唤醒等待者。可重复调用。
+  /// Abort the upload: stop reading the request body and wake up the waiters. Can be called repeatedly.
   void abort() {
     if (aborted) return;
     aborted = true;
@@ -157,10 +157,10 @@ class TransferHttpServer {
   final void Function(String sessionId, String error)? _onTransferError;
   final void Function(String sessionId)? _onSessionCancelled;
 
-  /// 收到不属于本机接收会话的取消通知时回调。
+  /// Callback invoked when a cancel notification that does not belong to a receive session of this device arrives.
   ///
-  /// 典型场景：本机是发送方，对端（接收方）取消了正在进行的传输，
-  /// 参数为对端使用的 sessionId 与对端地址。
+  /// Typical scenario: this device is the sender and the peer (receiver) cancelled the transfer in progress;
+  /// the parameters are the sessionId used by the peer and the peer address.
   final void Function(String sessionId, String remoteAddress)?
       _onSendSessionCancelled;
 
@@ -181,21 +181,21 @@ class TransferHttpServer {
 
   set saveBaseDir(String path) => _saveBaseDir = path;
 
-  /// 动态更新头像数据提供回调（登录/登出时调用）。
+  /// Dynamically update the avatar data provider callback (called on login/logout).
   set avatarProvider(AvatarProvider? provider) {
     _avatarProvider = provider;
     _avatarCache = null;
     _avatarCacheTime = null;
   }
 
-  /// 动态更新配对请求处理回调。
+  /// Dynamically update the pairing request handling callback.
   set pairingRequestHandler(PairingRequestHandler? handler) {
     _onPairingRequest = handler;
   }
 
   String _saveBaseDir;
 
-  // 头像缓存，避免每次请求都重新获取
+  // Avatar cache, to avoid re-fetching on every request
   ({List<int> bytes, String mimeType})? _avatarCache;
   DateTime? _avatarCacheTime;
   static const _avatarCacheDuration = Duration(minutes: 5);
@@ -289,8 +289,8 @@ class TransferHttpServer {
     }
   }
 
-  /// 处理头像请求，返回当前用户的头像图片数据。
-  /// 附近设备可通过此端点直接获取头像，无需跨服务器认证。
+  /// Handle an avatar request and return the avatar image data of the current user.
+  /// Nearby devices can fetch the avatar directly through this endpoint, without cross-server authentication.
   Future<void> _handleAvatar(HttpRequest request) async {
     if (_avatarProvider == null) {
       request.response.statusCode = HttpStatus.notFound;
@@ -299,7 +299,7 @@ class TransferHttpServer {
     }
 
     try {
-      // 检查缓存是否有效
+      // Check whether the cache is valid
       final now = DateTime.now();
       if (_avatarCache != null &&
           _avatarCacheTime != null &&
@@ -322,7 +322,7 @@ class TransferHttpServer {
         return;
       }
 
-      // 更新缓存
+      // Update the cache
       _avatarCache = result;
       _avatarCacheTime = now;
 
@@ -477,13 +477,13 @@ class TransferHttpServer {
 
     _resetSessionTimeout();
 
-    // 登记进行中的上传：会话被取消/清理时可据此真正中止接收。
+    // Register an upload in progress: when the session is cancelled/cleaned up, reception can really be aborted accordingly.
     final upload = _ActiveUpload();
     _activeUploads.add(upload);
 
     String? savePath;
     IOSink? sink;
-    // 文件已完整落盘并上报之后，后续（例如回写响应时对端已断开）的异常不能再删除该文件。
+    // Once the file has been completely written to disk and reported, later exceptions (for example the peer having disconnected when writing the response) must not delete the file.
     var received = false;
 
     // Save file to sandbox directory
@@ -492,7 +492,7 @@ class TransferHttpServer {
       final file = File(savePath);
       await file.parent.create(recursive: true);
 
-      // 准备保存路径期间会话可能已被取消/清理，此时不应再开始写入。
+      // The session may have been cancelled/cleaned up while preparing the save path, in which case writing must not start.
       if (upload.aborted || _activeSessionId != sessionId) {
         _activeUploads.remove(upload);
         await _respondGone(request);
@@ -533,7 +533,7 @@ class TransferHttpServer {
         await sink.close();
       }
 
-      // 读取期间（或落盘期间）会话被取消：丢弃残留文件，不再上报任何进度/完成。
+      // The session was cancelled during reading (or during writing to disk): discard the leftover file and report no more progress/completion.
       if (upload.aborted) {
         _activeUploads.remove(upload);
         await _discardPartialFile(sink, savePath);
@@ -561,7 +561,7 @@ class TransferHttpServer {
       upload.abort();
 
       if (received) {
-        // 文件已完整保存，仅回写响应失败（对端已断开）：保留文件并照常收尾会话。
+        // The file was completely saved and only writing the response failed (the peer has disconnected): keep the file and finish the session as usual.
         _logger.info('File ${fileInfo.fileName} saved, but responding failed: $e');
         _fileTokens.remove(fileId);
         if (_fileTokens.isEmpty) {
@@ -572,7 +572,7 @@ class TransferHttpServer {
 
       await _discardPartialFile(sink, savePath);
 
-      // 已被取消/清理的会话不再上报错误（状态已由取消流程决定）。
+      // A cancelled/cleaned-up session no longer reports errors (the state has been decided by the cancel flow).
       if (sessionId != _activeSessionId) {
         _logger.info('Upload of ${fileInfo.fileName} ended after session was closed: $e');
         await _respondGone(request);
@@ -589,7 +589,7 @@ class TransferHttpServer {
     }
   }
 
-  /// 尽力返回 410 Gone（连接可能已被对端断开，忽略所有错误）。
+  /// Return 410 Gone on a best-effort basis (the connection may already be dropped by the peer; all errors are ignored).
   Future<void> _respondGone(HttpRequest request) async {
     try {
       request.response.statusCode = HttpStatus.gone;
@@ -598,7 +598,7 @@ class TransferHttpServer {
     } catch (_) {}
   }
 
-  /// 关闭写入流并删除未完成的文件（忽略所有错误）。
+  /// Close the write stream and delete the incomplete file (all errors are ignored).
   Future<void> _discardPartialFile(IOSink? sink, String? path) async {
     try {
       await sink?.close();
@@ -625,7 +625,7 @@ class TransferHttpServer {
       _onSessionCancelled?.call(sessionId);
       _cleanupSession();
     } else if (sessionId != null) {
-      // 不是本机的接收会话：可能是对端（接收方）取消了本机发起的发送。
+      // Not a receive session of this device: the peer (receiver) may have cancelled the send initiated by this device.
       final remoteAddress = request.connectionInfo?.remoteAddress.address ?? '';
       _onSendSessionCancelled?.call(sessionId, remoteAddress);
     }
@@ -639,7 +639,7 @@ class TransferHttpServer {
     _sessionTimeoutTimer = Timer(_sessionTimeout, () {
       if (_activeSessionId == null) return;
 
-      // 长时间的大文件上传不应被会话超时打断：只要仍有上传在持续收到数据就续期。
+      // A long-running large file upload must not be interrupted by the session timeout: it is renewed as long as an upload keeps receiving data.
       final now = DateTime.now();
       final hasLiveUpload = _activeUploads.any(
         (u) => !u.aborted && now.difference(u.lastActivity) < _sessionTimeout,
@@ -663,7 +663,7 @@ class TransferHttpServer {
     _fileTokens.clear();
     _sessionFiles.clear();
 
-    // 中止仍在进行的上传，避免会话结束后数据仍被继续接收并写盘。
+    // Abort uploads still in progress, to avoid data continuing to be received and written to disk after the session ends.
     final uploads = List<_ActiveUpload>.of(_activeUploads);
     _activeUploads.clear();
     for (final upload in uploads) {
@@ -671,8 +671,8 @@ class TransferHttpServer {
     }
   }
 
-  /// 取消指定的接收会话（由接收方主动触发）。
-  /// 清理服务器侧的活跃 session，使后续发送方的上传请求因找不到 session 而失败。
+  /// Cancel the given receive session (triggered actively by the receiver).
+  /// Clean up the active session on the server side, so that later upload requests from the sender fail because the session cannot be found.
   bool cancelActiveSession(String sessionId) {
     if (_activeSessionId == sessionId) {
       _cleanupSession();
@@ -735,7 +735,7 @@ class TransferHttpServer {
     return '${random.toRadixString(36)}${r2.toRadixString(36)}';
   }
 
-  /// 处理配对请求：解析对方设备信息，询问用户是否同意配对。
+  /// Handle a pairing request: parse the peer device information and ask the user whether to agree to pair.
   Future<void> _handlePairRequest(HttpRequest request) async {
     if (_onPairingRequest == null) {
       request.response.statusCode = HttpStatus.serviceUnavailable;
@@ -771,7 +771,7 @@ class TransferHttpServer {
 
       final responseBody = <String, dynamic>{'accepted': accepted};
       if (accepted) {
-        // 返回本机设备信息给请求方
+        // Return this device's information to the requester
         responseBody['fingerprint'] = _localFingerprint;
         responseBody['alias'] = _localAlias;
         responseBody['deviceModel'] = _localDeviceModel;
@@ -792,13 +792,13 @@ class TransferHttpServer {
     }
   }
 
-  // 本机设备信息（由上层设置）
+  // This device's information (set by the upper layer)
   String _localFingerprint = '';
   String _localAlias = '';
   String _localDeviceModel = '';
   String? _localAvatarUrl;
 
-  /// 更新本机设备信息（用于配对响应）
+  /// Update this device's information (used for the pairing response)
   void setLocalDeviceInfo({
     required String fingerprint,
     required String alias,

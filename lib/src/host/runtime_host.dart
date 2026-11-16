@@ -1,61 +1,61 @@
-/// AgentOS Runtime 平台宿主抽象
+/// AgentOS Runtime platform host abstraction
 ///
-/// runtime 唯一感知宿主差异的接口。desktop 实现 FlutterRuntimeHost，
-/// embedding 实现 EmbeddedRuntimeHost。
+/// The only interface through which the runtime perceives host differences. desktop implements FlutterRuntimeHost,
+/// embedding implements EmbeddedRuntimeHost.
 library;
 
 import 'runtime_events.dart';
 
-/// 运行档位
+/// Run profile
 enum RuntimeProfile {
-  /// 桌面端：全量服务
+  /// Desktop: all services
   desktop,
 
-  /// 嵌入式：资源受限，按需启动非核心服务
+  /// Embedded: resource constrained, non-core services start on demand
   embedded,
 }
 
-/// 平台宿主接口
+/// Platform host interface
 abstract class RuntimeHost {
-  /// 数据根目录（desktop: 精简后的 `com.litevar.agentos`；embedding: 配置项指定）
+  /// Data root directory (desktop: the slimmed `com.litevar.agentos`; embedding: specified by configuration)
   String get dataDir;
 
-  /// 外部服务二进制查找根目录列表（按优先级，可为空）
+  /// List of root directories to look up external service binaries (in priority order, may be empty)
   ///
-  /// 各受管服务在自身默认查找路径之前会优先检查这些目录。
+  /// Each managed service checks these directories before its own default lookup paths.
   List<String> get binSearchPaths;
 
-  /// 服务子进程日志目录（null 表示使用 dataDir/logs）
+  /// Log directory of service child processes (null means use dataDir/logs)
   String? serviceLogDir(String serviceName);
 
-  /// 读取内置资产（如内置模型清单 JSON）
+  /// Read a built-in asset (such as the built-in model manifest JSON)
   ///
-  /// [key] 为资产相对路径，如 `assets/data/models/builtin_models.json`。
-  /// desktop 走 rootBundle，embedding 走可执行文件旁的资产目录。
+  /// [key] is the relative asset path, such as `assets/data/models/builtin_models.json`.
+  /// desktop goes through rootBundle, embedding goes through the asset directory next to the executable.
   Future<String> loadAsset(String key);
 
-  /// 宿主通知回调（desktop -> NotificationService；embedding -> 日志）
+  /// Host notification callback (desktop -> NotificationService; embedding -> log)
   void notify(RuntimeNotification notification);
 
-  /// 运行档位
+  /// Run profile
   RuntimeProfile get profile;
 }
 
-/// runtime 内部使用的全局环境访问点
+/// Global environment access point used inside the runtime
 ///
-/// 由 [AgentOSRuntime.create] / [RuntimeEnv.bind] 在启动早期绑定，
-/// 使迁移自桌面端的服务代码可以在不依赖 Flutter 的情况下获取
-/// 数据目录、资产与通知等宿主能力。
+/// Bound early at startup by [AgentOSRuntime.create] / [RuntimeEnv.bind],
+/// so service code migrated from the desktop can obtain host capabilities such as
+/// the data directory, assets and notifications without depending on Flutter.
 class RuntimeEnv {
   RuntimeEnv._();
 
   static RuntimeHost? _host;
   static List<String> _legacyDataDirs = const [];
 
-  /// 绑定宿主（幂等：重复绑定以最后一次为准）
+  /// Bind the host (idempotent: when bound repeatedly the last one wins)
   ///
-  /// [legacyDataDirs] 供 0.5.3 换根迁移使用；通常由 [AgentOSRuntime.create]
-  /// 从 [RuntimeConfig] 注入，宿主实现无需感知。
+  /// [legacyDataDirs] is used by the 0.5.3 root-switch migration; normally injected by [AgentOSRuntime.create]
+  /// from [RuntimeConfig], and host implementations do not need to be aware of it.
   static void bind(
     RuntimeHost host, {
     List<String> legacyDataDirs = const [],
@@ -76,27 +76,27 @@ class RuntimeEnv {
     return h;
   }
 
-  /// 旧版数据根候选（换根迁移用；未绑定时为空）
+  /// Candidate legacy data roots (for the root-switch migration; empty when not bound)
   static List<String> get legacyDataDirs => List.unmodifiable(_legacyDataDirs);
 
-  /// 数据根目录
+  /// Data root directory
   static String get dataDir => host.dataDir;
 
-  /// 二进制查找目录
+  /// Binary lookup directories
   static List<String> get binSearchPaths => host.binSearchPaths;
 
-  /// 服务日志目录
+  /// Service log directory
   static String? serviceLogDir(String serviceName) =>
       host.serviceLogDir(serviceName);
 
-  /// 读取内置资产
+  /// Read a built-in asset
   static Future<String> loadAsset(String key) => host.loadAsset(key);
 
-  /// 发送宿主通知
+  /// Send a host notification
   static void notify(RuntimeNotification notification) =>
       host.notify(notification);
 
-  /// 运行档位（未绑定时按 desktop 处理）
+  /// Run profile (treated as desktop when not bound)
   static RuntimeProfile get profile =>
       _host?.profile ?? RuntimeProfile.desktop;
 }

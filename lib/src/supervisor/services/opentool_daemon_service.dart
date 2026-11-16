@@ -9,10 +9,10 @@ import '../../host/runtime_host.dart';
 import '../../i18n/runtime_i18n.dart';
 import '../../logging/app_logger.dart';
 
-/// Opentool Daemon 服务状态
+/// Opentool Daemon service status
 enum OpentoolDaemonState { stopped, starting, running, error }
 
-/// Opentool Daemon 状态信息
+/// Opentool Daemon status information
 class OpentoolDaemonStatus {
   final OpentoolDaemonState state;
   final String message;
@@ -27,7 +27,7 @@ class OpentoolDaemonStatus {
   });
 }
 
-/// Opentool Daemon 启动结果
+/// Opentool Daemon start result
 class OpentoolDaemonStartResult {
   final bool success;
   final String? error;
@@ -42,10 +42,10 @@ class OpentoolDaemonStartResult {
   });
 }
 
-/// Opentool Daemon 服务管理器
+/// Opentool Daemon service manager
 ///
-/// 负责启动、停止和管理 opentool-util-daemon 进程
-/// 端口固定为 19627（通过 config.json 配置）
+/// Responsible for starting, stopping and managing the opentool-util-daemon process
+/// The port is fixed at 19627 (configured through config.json)
 class OpentoolDaemonService {
   static OpentoolDaemonService? _instance;
   static OpentoolDaemonService get instance =>
@@ -65,35 +65,35 @@ class OpentoolDaemonService {
   Future<void>? _disposeFuture;
   String? _daemonPath;
 
-  // 固定端口（与 config.json 保持一致）
+  // Fixed port (kept consistent with config.json)
   static const int defaultPort = 19627;
   final int _currentPort = defaultPort;
 
   final _statusController = StreamController<OpentoolDaemonStatus>.broadcast();
 
-  /// 服务状态流
+  /// Service status stream
   Stream<OpentoolDaemonStatus> get statusStream => _statusController.stream;
 
-  /// 当前是否运行中
+  /// Whether it is currently running
   bool get isRunning => _isRunning;
 
-  /// 当前端口
+  /// Current port
   int get currentPort => _currentPort;
 
-  /// 当前子进程 PID（未运行时为 null），供监控/资源采样使用
+  /// PID of the current child process (null when not running), used for monitoring/resource sampling
   int? get pid => _daemonProcess?.pid;
 
-  /// API 基础地址
+  /// API base address
   String get apiBaseUrl => 'http://127.0.0.1:$_currentPort';
 
-  /// 启动 Opentool Daemon
+  /// Start the Opentool Daemon
   Future<OpentoolDaemonStartResult> startDaemon() async {
-    // 如果已在运行，先停止
+    // If it is already running, stop it first
     if (_isRunning) {
       await stopDaemon();
     }
 
-    // 查找二进制文件路径
+    // Find the binary path
     final binaryPath = await _findDaemonBinary();
     if (binaryPath == null) {
       return OpentoolDaemonStartResult(
@@ -102,7 +102,7 @@ class OpentoolDaemonService {
       );
     }
 
-    // 检查二进制是否存在
+    // Check whether the binary exists
     final binaryFile = File(binaryPath);
     if (!await binaryFile.exists()) {
       return OpentoolDaemonStartResult(
@@ -111,13 +111,13 @@ class OpentoolDaemonService {
       );
     }
 
-    // 启动前先清理端口占用
+    // Clean up port usage before starting
     await _killProcessUsingPort(_currentPort);
 
-    // 等待端口释放
+    // Wait for the port to be released
     await Future.delayed(const Duration(milliseconds: 300));
 
-    // 检查端口是否可用
+    // Check whether the port is available
     final portAvailable = await _checkPortAvailable();
     if (!portAvailable) {
       final processInfo = await _findProcessOnPort(_currentPort);
@@ -138,7 +138,7 @@ class OpentoolDaemonService {
     );
 
     try {
-      // 验证执行权限（Unix 系统）
+      // Verify execute permission (Unix systems)
       if (!Platform.isWindows) {
         final stat = FileStat.statSync(binaryPath);
         final mode = stat.mode;
@@ -146,7 +146,7 @@ class OpentoolDaemonService {
           await Process.run('chmod', ['+x', binaryPath]);
         }
 
-        // macOS: 移除隔离属性（quarantine + provenance），避免 Gatekeeper 阻止运行
+        // macOS: remove the quarantine attributes (quarantine + provenance) to prevent Gatekeeper from blocking the run
         if (Platform.isMacOS) {
           await Process.run('xattr', ['-cr', binaryPath]);
           if (_daemonPath != null) {
@@ -176,7 +176,7 @@ class OpentoolDaemonService {
       _logger.info('工作目录: $workingDir');
       _logger.info('日志目录: $logDir');
 
-      // 启动进程
+      // Start the process
       final environment = <String, String>{'LOG_DIR': logDir};
       final tokenFile = hostTokenFilePath;
       if (tokenFile != null && tokenFile.isNotEmpty) {
@@ -190,7 +190,7 @@ class OpentoolDaemonService {
         environment: environment,
       );
 
-      // 监听进程输出，按来源分发到不同 Logger
+      // Listen to the process output and dispatch it to different Loggers by source
       _daemonProcess!.stdout.transform(utf8.decoder).listen((data) {
         _routeProcessLog(data, isError: false);
       });
@@ -199,7 +199,7 @@ class OpentoolDaemonService {
         _routeProcessLog(data, isError: true);
       });
 
-      // 监听进程退出
+      // Listen for the process exit
       _daemonProcess!.exitCode.then((code) {
         _isRunning = false;
         _emitStatus(
@@ -212,7 +212,7 @@ class OpentoolDaemonService {
         );
       });
 
-      // 等待服务就绪
+      // Wait for the service to be ready
       final ready = await _waitForDaemonReady(
         timeout: const Duration(seconds: 30),
       );
@@ -261,11 +261,11 @@ class OpentoolDaemonService {
     }
   }
 
-  /// 停止服务
+  /// Stop the service
   Future<void> stopDaemon() async {
     if (_disposed) return;
 
-    // 1. 如果有自己启动的进程，先停止它
+    // 1. if there is a process we started ourselves, stop it first
     if (_daemonProcess != null) {
       final process = _daemonProcess!;
       process.kill(ProcessSignal.sigterm);
@@ -284,7 +284,7 @@ class OpentoolDaemonService {
       _daemonProcess = null;
     }
 
-    // 2. 清理所有占用端口的进程（包括外部启动的实例）
+    // 2. clean up all processes occupying the port (including externally started instances)
     await _killProcessUsingPort(_currentPort);
 
     _isRunning = false;
@@ -297,7 +297,7 @@ class OpentoolDaemonService {
     );
   }
 
-  /// 健康检查
+  /// Health check
   Future<bool> healthCheck() async {
     if (!_isRunning) return false;
 
@@ -312,7 +312,7 @@ class OpentoolDaemonService {
     }
   }
 
-  /// 检查端口是否可用（含二次重试）
+  /// Check whether the port is available (with a second retry)
   Future<bool> _checkPortAvailable() async {
     if (await _isPortAvailable(_currentPort)) {
       return true;
@@ -325,7 +325,7 @@ class OpentoolDaemonService {
     return await _isPortAvailable(_currentPort);
   }
 
-  /// 检查端口是否可用
+  /// Check whether the port is available
   Future<bool> _isPortAvailable(int port) async {
     try {
       final socket = await ServerSocket.bind('127.0.0.1', port);
@@ -336,13 +336,13 @@ class OpentoolDaemonService {
     }
   }
 
-  /// 终止占用指定端口的进程
+  /// Kill the process occupying the given port
   Future<void> _killProcessUsingPort(int port) async {
     try {
       _logger.fine('检查端口 $port 是否被占用...');
 
       if (Platform.isMacOS || Platform.isLinux) {
-        // 使用 lsof 查找占用端口的进程
+        // Use lsof to find the process occupying the port
         final result = await Process.run('lsof', ['-i', ':$port', '-t']);
         if (result.exitCode == 0) {
           final output = result.stdout.toString().trim();
@@ -400,7 +400,7 @@ class OpentoolDaemonService {
     }
   }
 
-  /// 查找占用指定端口的进程信息
+  /// Find information about the process occupying the given port
   Future<(int, String)?> _findProcessOnPort(int port) async {
     try {
       if (Platform.isMacOS || Platform.isLinux) {
@@ -456,7 +456,7 @@ class OpentoolDaemonService {
     return null;
   }
 
-  /// 查找 Opentool Daemon 二进制路径
+  /// Find the Opentool Daemon binary path
   Future<String?> _findDaemonBinary() async {
     final platformInfo = _detectPlatform();
     if (platformInfo == null) {
@@ -468,7 +468,7 @@ class OpentoolDaemonService {
 
     final possiblePaths = <String>[];
 
-    // 宿主注入的查找根目录（嵌入式部署等，优先级最高）
+    // Lookup root directory injected by the host (embedded deployment, etc.; highest priority)
     if (RuntimeEnv.isBound) {
       for (final root in RuntimeEnv.binSearchPaths) {
         possiblePaths.add(
@@ -478,7 +478,7 @@ class OpentoolDaemonService {
       }
     }
 
-    // 打包后的路径
+    // Path after packaging
     final executableDir = path.dirname(Platform.resolvedExecutable);
     possiblePaths.add(
       path.join(executableDir, 'bin', binDir, platformInfo, binaryName),
@@ -498,13 +498,13 @@ class OpentoolDaemonService {
       ),
     );
 
-    // 开发环境路径
+    // Development environment path
     final devBinPath = _findDevBinaryPath(binDir, platformInfo, binaryName);
     if (devBinPath != null) {
       possiblePaths.add(devBinPath);
     }
 
-    // 用户目录
+    // User directory
     final homeDir =
         Platform.environment['HOME'] ??
         Platform.environment['USERPROFILE'] ??
@@ -529,7 +529,7 @@ class OpentoolDaemonService {
     return null;
   }
 
-  /// 检测当前平台
+  /// Detect the current platform
   String? _detectPlatform() {
     String os;
     String arch;
@@ -560,7 +560,7 @@ class OpentoolDaemonService {
     return '$os-$arch';
   }
 
-  /// 查找开发环境二进制路径
+  /// Find the development environment binary path
   String? _findDevBinaryPath(
     String binDir,
     String platformInfo,
@@ -632,7 +632,7 @@ class OpentoolDaemonService {
     return null;
   }
 
-  /// 查找项目根目录
+  /// Find the project root directory
   String? _findProjectRoot(String startDir) {
     var current = Directory(startDir);
 
@@ -652,7 +652,7 @@ class OpentoolDaemonService {
     return null;
   }
 
-  /// 等待服务就绪
+  /// Wait for the service to be ready
   Future<bool> _waitForDaemonReady({
     Duration timeout = const Duration(seconds: 30),
   }) async {
@@ -669,7 +669,7 @@ class OpentoolDaemonService {
           return true;
         }
       } catch (e) {
-        // 服务还未就绪，继续等待
+        // The service is not ready yet, keep waiting
       }
 
       await Future.delayed(const Duration(milliseconds: 500));
@@ -679,9 +679,9 @@ class OpentoolDaemonService {
   }
 
   void _routeProcessLog(String data, {required bool isError}) {
-    // 逐行路由子进程输出：正常输出记为 FINE、错误输出记为 WARNING，
-    // 供活动监视器按级别筛选（此前非调试构建会直接丢弃正常输出，
-    // 导致 liteagent / opentool / 嵌入 等分类收不到应有日志）。
+    // Route child process output line by line: normal output is logged as FINE and error output as WARNING,
+    // so the activity monitor can filter by level (previously non-debug builds dropped normal output directly,
+    // so categories such as liteagent / opentool / embedding did not receive the logs they should).
     for (final line in data.split('\n')) {
       final trimmed = line.trim();
       if (trimmed.isEmpty) continue;
@@ -750,8 +750,8 @@ class OpentoolDaemonService {
     } catch (_) {}
   }
 
-  /// 查找内置 opentool-server 目录的绝对路径
-  /// 该目录包含 builtin_servers.json 和平台子目录下的 .ots 文件
+  /// Find the absolute path of the built-in opentool-server directory
+  /// This directory contains builtin_servers.json and the .ots files in the platform subdirectories
   static Future<String?> findBuiltinServerDir() async {
     const serverDir = 'opentool-server';
 

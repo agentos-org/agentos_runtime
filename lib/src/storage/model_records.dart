@@ -4,23 +4,23 @@ import '../model/model_provider.dart';
 import '../model/model_repository.dart';
 
 // ============================================================================
-// 持久化 DTO 与 TypeAdapter
+// Persistent DTOs and TypeAdapters
 //
-// 这些类是模型数据写入 Hive 的"窄面"，与运行时的 [ModelInfo]（包含 RxXxx 状态、
-// 下载进度等）解耦。从而：
-//   1. 字段稳定，便于版本演进和回滚
-//   2. 不会因运行时类内部细节变更而触发 Hive schema 不兼容
-//   3. 第三方应用通过 LLMKit 兼容层读取时也能保持 wire 形态稳定
+// These classes are the "narrow surface" through which model data is written to Hive, decoupled from the runtime [ModelInfo] (which contains RxXxx state,
+// download progress, etc.). Thus:
+//   1. the fields are stable, which eases version evolution and rollback
+//   2. internal changes to runtime classes do not trigger a Hive schema incompatibility
+//   3. the wire shape stays stable when third-party apps read through the LLMKit compatibility layer
 //
-// TypeAdapter 全部手写，避免引入 build_runner / hive_generator 依赖。
-// typeId 编号空间从 30 开始（前 30 留给未来 Adapter，避免与潜在的 hive_generator
-// 自动生成的 Adapter 冲突）。
+// All TypeAdapters are handwritten, to avoid a build_runner / hive_generator dependency.
+// The typeId numbering space starts at 30 (the first 30 are reserved for future Adapters, to avoid conflicts with potential hive_generator
+// auto-generated Adapters).
 // ============================================================================
 
-/// Hive TypeAdapter 编号常量
+/// Hive TypeAdapter numbering constants
 ///
-/// 注意：Hive 保留 `typeId 0-32` 给内置类型（List/Map/DateTime 等），用户类型
-/// 必须用 33-223。这里从 50 开始留出更大的安全边界，方便未来插入其他 Adapter。
+/// Note: Hive reserves `typeId 0-32` for built-in types (List/Map/DateTime, etc.), and user types
+/// must use 33-223. Starting at 50 here leaves a larger safety margin, convenient for inserting other Adapters in the future.
 class ModelRecordTypeIds {
   static const int modelTask = 50;
   static const int modality = 51;
@@ -30,54 +30,54 @@ class ModelRecordTypeIds {
   static const int appModelRecord = 55;
 }
 
-/// 已导入本地模型的元数据
+/// Metadata of an imported local model
 ///
-/// 与运行时 [ModelInfo] 的结构一致，覆盖：任务类型、输入/输出模态、
-/// 能力（toolCall / stream）、显示名、别名、文件路径与附属文件路径
-/// （mmproj / vocoder）。旧版本仅持久化 `modelId / task / filePath /
-/// sizeBytes / importedAt`，新字段在适配器中按缺省值兜底以保持向后兼容。
+/// Consistent with the structure of the runtime [ModelInfo], covering: task type, input/output modalities,
+/// capabilities (toolCall / stream), display name, alias, file path and auxiliary file paths
+/// (mmproj / vocoder). Old versions only persisted `modelId / task / filePath /
+/// sizeBytes / importedAt`; the new fields fall back to defaults in the adapter to stay backward compatible.
 class ImportedModelRecord {
-  /// 模型 ID（与磁盘文件 stem 对应）
+  /// Model ID (corresponds to the file stem on disk)
   final String modelId;
 
-  /// 任务类型（chat / embedding / asr / tts）
+  /// Task type (chat / embedding / asr / tts)
   final ModelTask task;
 
-  /// 模型在磁盘上的绝对路径
+  /// Absolute path of the model on disk
   final String filePath;
 
-  /// 模型文件大小（字节）
+  /// Model file size (bytes)
   final int sizeBytes;
 
-  /// 导入时间（ISO8601 字符串；null 时表示未记录）
+  /// Import time (ISO8601 string; null means not recorded)
   final String? importedAt;
 
-  /// 显示名（用户在导入对话框填写；为空时回退到 modelId）
+  /// Display name (filled in by the user in the import dialog; falls back to modelId when empty)
   final String displayName;
 
-  /// API 别名（为空时回退到 modelId）
+  /// API alias (falls back to modelId when empty)
   final String alias;
 
-  /// 描述（用户在导入对话框填写；同时用于显示与本地化的中文描述）
+  /// Description (filled in by the user in the import dialog; used for both display and the localized Chinese description)
   final String description;
 
-  /// 模型提供方，取值限定在 [ModelProvider.all]，缺省/无法匹配时为 openai。
-  /// 用户在导入对话框中显式选择。
+  /// Model provider, restricted to values in [ModelProvider.all]; openai when absent/unmatched.
+  /// Explicitly chosen by the user in the import dialog.
   final String provider;
 
-  /// 输入模态
+  /// Input modalities
   final List<Modality> inputModalities;
 
-  /// 输出模态
+  /// Output modalities
   final List<Modality> outputModalities;
 
-  /// 模型能力（toolCall / stream）
+  /// Model capabilities (toolCall / stream)
   final ModelCapabilities capabilities;
 
-  /// VLM / 多模态嵌入模型对应的 mmproj 文件在磁盘上的绝对路径
+  /// Absolute path on disk of the mmproj file of a VLM / multimodal embedding model
   final String? mmprojPath;
 
-  /// TTS 模型对应的声码器文件在磁盘上的绝对路径
+  /// Absolute path on disk of the vocoder file of a TTS model
   final String? vocoderPath;
 
   const ImportedModelRecord({
@@ -132,10 +132,10 @@ class ImportedModelRecord {
   }
 }
 
-/// 远端 / 自定义远端模型的持久化记录
+/// Persistent record of a remote / custom remote model
 ///
-/// 字段刻意做"宽进窄出"：旧版 schema 的 `type` / `vision` 在迁移阶段已经被翻译成
-/// 新字段（task / inputModalities），此处不再持久化兼容字段。
+/// The fields are deliberately "liberal in, strict out": the `type` / `vision` of the old schema were already translated in the migration phase into
+/// the new fields (task / inputModalities), and compatibility fields are no longer persisted here.
 class RemoteModelRecord {
   final String id;
   final String name;
@@ -151,8 +151,8 @@ class RemoteModelRecord {
   final double? temperature;
   final int? contextSize;
 
-  /// 单次最大输出 token 数（对应平台的 maxTokens，对外字段名 maxOutputTokens）；
-  /// 未知时为 null。
+  /// Maximum output tokens per request (corresponds to the platform's maxTokens, external field name maxOutputTokens);
+  /// null when unknown.
   final int? maxOutputTokens;
   final bool isDisabled;
 
@@ -175,16 +175,16 @@ class RemoteModelRecord {
   });
 }
 
-/// 第三方应用注册的模型的持久化记录
+/// Persistent record of a model registered by a third-party app
 ///
-/// 与 [RemoteModelRecord] 类似，额外包含注册来源的应用信息（bundleId / appName），
-/// 供模型管理 UI 按"应用模型"独立分类展示。第三方应用通过 ModelKit API 注册模型，
-/// 应用注销时自动清理关联的模型记录。
+/// Similar to [RemoteModelRecord], with additional information about the registering app (bundleId / appName),
+/// so the model management UI can show them in a separate "app models" category. Third-party apps register models through the ModelKit API,
+/// and the associated model records are cleaned up automatically when the app is unregistered.
 class AppModelRecord {
-  /// 模型 id：网关在注册时根据 `appBundleId + name` 生成的 12 位 hashid。
+  /// Model id: a 12-character hashid generated by the gateway at registration time from `appBundleId + name`.
   ///
-  /// 它是存储主键、`/modelkit/models` 里的 id，也是应用后续维护该模型
-  /// （更新 / 注销 / 启停）和路由寻址所用的 id；模型改名后保持不变。
+  /// It is the storage primary key, the id in `/modelkit/models`, and the id the app uses afterwards to maintain the model
+  /// (update / unregister / enable-disable) and for routing; it stays unchanged after the model is renamed.
   final String id;
   final String name;
   final String alias;
@@ -198,14 +198,14 @@ class AppModelRecord {
   final String? apiKey;
   final int? contextSize;
 
-  /// 单次最大输出 token 数（对外字段名 maxOutputTokens）；未知时为 null。
+  /// Maximum output tokens per request (external field name maxOutputTokens); null when unknown.
   final int? maxOutputTokens;
   final bool isDisabled;
 
-  /// 注册此模型的第三方应用 Bundle ID
+  /// Bundle ID of the third-party app that registered this model
   final String appBundleId;
 
-  /// 注册此模型的第三方应用名称（用于 UI 展示）
+  /// Name of the third-party app that registered this model (used for UI display)
   final String appName;
 
   const AppModelRecord({
@@ -229,7 +229,7 @@ class AppModelRecord {
 }
 
 // ============================================================================
-// TypeAdapter 实现
+// TypeAdapter implementation
 // ============================================================================
 
 class ModelTaskAdapter extends TypeAdapter<ModelTask> {
@@ -274,7 +274,7 @@ class ModelCapabilitiesAdapter extends TypeAdapter<ModelCapabilities> {
   @override
   ModelCapabilities read(BinaryReader reader) {
     final fieldCount = reader.readByte();
-    // Hive tag 编号按"流式 → 函数调用 → 深度思考"顺序：
+    // Hive tag numbers follow the order "streaming -> function calling -> deep thinking":
     //   tag 0 = stream, tag 1 = toolCall, tag 2 = reasoning
     bool stream = true;
     bool toolCall = false;
@@ -292,7 +292,7 @@ class ModelCapabilitiesAdapter extends TypeAdapter<ModelCapabilities> {
           reasoning = reader.readBool();
           break;
         default:
-          // 未知字段：跳过 dynamic 值，保持向前兼容
+          // Unknown fields: skip the dynamic value, keeping forward compatibility
           reader.read();
       }
     }
@@ -380,7 +380,7 @@ class ImportedModelRecordAdapter extends TypeAdapter<ImportedModelRecord> {
           description = reader.readString();
           break;
         case 13:
-          // 读取时即规范化，完成历史脏数据的自动修复（注意 a）。
+          // Normalize on read, automatically repairing historical dirty data (note a).
           provider = ModelProvider.normalize(reader.readString());
           break;
         default:

@@ -1,22 +1,22 @@
-/// runtime 国际化适配层
+/// Runtime internationalization adapter layer
 ///
-/// 迁移自桌面端的服务代码大量使用 GetX 的 `'key'.tr` / `'key'.trParams(...)`。
-/// runtime 不依赖 Flutter/GetX，这里提供同名扩展，由宿主注入真正的翻译函数：
+/// Service code migrated from the desktop uses GetX's `'key'.tr` / `'key'.trParams(...)` extensively.
+/// The runtime does not depend on Flutter/GetX, so extensions with the same names are provided here and the host injects the real translation function:
 /// - desktop: `RuntimeI18n.translator = (key, params) => params == null ? key.tr : key.trParams(params);`
-/// - embedding: 保持默认（原样返回 key，可选注入英文文案表）
+/// - embedding: keep the default (returns the key as is; an English text table may optionally be injected)
 library;
 
-/// 翻译函数签名
+/// Translation function signature
 typedef RuntimeTranslator = String Function(
   String key, [
   Map<String, String>? params,
 ]);
 
-/// runtime 全局翻译入口
+/// Global translation entry point of the runtime
 class RuntimeI18n {
   RuntimeI18n._();
 
-  /// 默认实现：原样返回 key，并做参数插值（@param 语法，与 GetX 一致）
+  /// Default implementation: returns the key as is and interpolates parameters (@param syntax, same as GetX)
   static RuntimeTranslator translator = _defaultTranslate;
 
   static String _defaultTranslate(String key, [Map<String, String>? params]) {
@@ -33,12 +33,12 @@ class RuntimeI18n {
       translator(key, params);
 }
 
-/// 与 GetX 同名的字符串翻译扩展
+/// String translation extension with the same names as GetX
 extension RuntimeTrString on String {
-  /// 翻译当前 key
+  /// Translate the current key
   String get tr => RuntimeI18n.translate(this);
 
-  /// 带参数翻译当前 key
+  /// Translate the current key with parameters
   String trParams(Map<String, String> params) =>
       RuntimeI18n.translate(this, params);
 }

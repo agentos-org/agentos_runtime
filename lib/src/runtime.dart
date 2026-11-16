@@ -20,20 +20,20 @@ import 'storage/hive_storage.dart';
 import 'supervisor/process_registry.dart';
 import 'supervisor/service_supervisor.dart';
 
-/// AgentOS Runtime 门面
+/// AgentOS Runtime facade
 ///
-/// agentos_desktop 与 agentos_embedding 共同依赖的运行时核心：
-/// - 数据迁移与存储初始化
-/// - 孤儿进程清理
-/// - Kernel 引导与 API Gateway 托管
-/// - 受管服务编排（liteagent / opentool / embeddings / llama / whisper / tts）
-/// - 模型业务门面（ModelStore）
+/// The runtime core that agentos_desktop and agentos_embedding both depend on:
+/// - data migration and storage initialization
+/// - orphan process cleanup
+/// - Kernel bootstrap and API Gateway hosting
+/// - managed service orchestration (liteagent / opentool / embeddings / llama / whisper / tts)
+/// - model business facade (ModelStore)
 ///
-/// 典型用法（embedding）：
+/// Typical usage (embedding):
 /// ```dart
 /// final runtime = await AgentOSRuntime.create(host: host, config: config);
 /// await runtime.start();
-/// final server = AdminServer(runtime: runtime, ...); // 依赖注入
+/// final server = AdminServer(runtime: runtime, ...); // dependency injection
 /// ```
 class AgentOSRuntime {
   static final Logger _logger = AppLogger.bootstrap;
@@ -45,13 +45,13 @@ class AgentOSRuntime {
     required this.notifyKit,
   });
 
-  /// 平台宿主
+  /// Platform host
   final RuntimeHost host;
 
-  /// 运行配置
+  /// Runtime configuration
   final RuntimeConfig config;
 
-  /// 应用目录（嵌入式为 EmptyAppCatalog，天然排除第三方应用）
+  /// App catalog (embedded uses EmptyAppCatalog, which naturally excludes third-party apps)
   final AppCatalogProvider appCatalog;
 
   /// Shared platform notification center used by Runtime, Apps and the Shell.
@@ -62,13 +62,13 @@ class AgentOSRuntime {
   bool _started = false;
   bool _stopped = false;
 
-  /// runtime 事件流（启动进度 / 端口冲突 / 错误）
+  /// Runtime event stream (startup progress / port conflicts / errors)
   Stream<RuntimeEvent> get events => _eventsController.stream;
 
-  /// 是否已启动
+  /// Whether it has started
   bool get isStarted => _started;
 
-  /// 创建 runtime（绑定宿主，但不启动任何服务）
+  /// Create the runtime (binds the host, but does not start any service)
   static Future<AgentOSRuntime> create({
     required RuntimeHost host,
     RuntimeConfig config = const RuntimeConfig(),
@@ -85,40 +85,40 @@ class AgentOSRuntime {
   }
 
   // ===========================================================================
-  // 能力面
+  // Capability surface
   // ===========================================================================
 
-  /// 服务编排器（各受管服务启停 / 状态）
+  /// Service orchestrator (start/stop/status of each managed service)
   ServiceSupervisor get services => ServiceSupervisor.instance;
 
-  /// Gateway 宿主
+  /// Gateway host
   GatewayHost get gateway => GatewayHost.instance;
 
-  /// 服务定位器
+  /// Service locator
   RuntimeServiceLocator get serviceLocator => gateway.serviceLocator;
 
-  /// 内核服务（Gateway 启动后可用）
+  /// Kernel service (available after the Gateway starts)
   KernelService? get kernel => gateway.kernelService;
 
-  /// 共享 LiteAgentSDK 实例（Gateway 启动后可用）
+  /// Shared LiteAgentSDK instance (available after the Gateway starts)
   LiteAgentSDK? get liteAgentSdk => gateway.liteAgentSdk;
 
-  /// 模型业务门面
+  /// Model business facade
   ModelStore get models => ModelStore.instance;
 
   // ===========================================================================
-  // 生命周期
+  // Lifecycle
   // ===========================================================================
 
-  /// 启动序列（对应桌面 Bootstrap 的 1~5 步）：
-  /// 迁移 → 进程清理 → Gateway/Kernel 初始化 → 受管服务 →（可选）模型自动运行
+  /// Startup sequence (corresponding to steps 1~5 of the desktop Bootstrap):
+  /// migration -> process cleanup -> Gateway/Kernel initialization -> managed services -> (optional) model auto-run
   ///
-  /// 返回 false 表示 Gateway 端口被占用启动失败（同时上抛 portConflict 事件）。
+  /// Returning false means the Gateway port is occupied and startup failed (a portConflict event is also thrown up).
   Future<bool> start() async {
     if (_started) return true;
 
-    // 0. 数据迁移（在所有服务之前；内部完成 Hive 初始化）
-    //    无论迁移是否完全成功，都以新根启动服务。
+    // 0. data migration (before all services; Hive initialization is completed internally)
+    //    Whether or not the migration fully succeeds, services are started with the new root.
     if (config.runMigrations) {
       _emit(RuntimeEventType.bootProgress, '执行数据迁移');
       try {
@@ -134,13 +134,13 @@ class AgentOSRuntime {
       await HiveStorage.init(host.dataDir);
     }
 
-    // 1. 清理残留进程
+    // 1. clean up leftover processes
     if (config.cleanupOrphanedProcesses) {
       _emit(RuntimeEventType.bootProgress, '清理残留进程');
       await _cleanupOrphanedProcesses();
     }
 
-    // 2. 初始化 Gateway（Kernel 引导随之开始）
+    // 2. initialize the Gateway (Kernel bootstrap starts along with it)
     _emit(RuntimeEventType.bootProgress, '初始化 API Gateway');
     gateway.initialize(
       port: config.gatewayPort,
@@ -152,7 +152,7 @@ class AgentOSRuntime {
       notifyKitService: notifyKit,
     );
 
-    // 3. 启动守护服务（Gateway + 后端服务）
+    // 3. start the daemon services (Gateway + backend services)
     _emit(RuntimeEventType.bootProgress, '启动守护服务');
     final ok = await services.initialize(
       startEmbeddings: config.startEmbeddings,
@@ -182,10 +182,10 @@ class AgentOSRuntime {
       return false;
     }
 
-    // 4. 加载远端模型缓存（供 ServiceLocator / kernel 同步使用）
+    // 4. load the remote model cache (for ServiceLocator / kernel sync)
     ModelStore.instance.reloadRemoteModelsFromStorage();
 
-    // 5. 模型自动运行（可选；desktop 由 ModelManagerController 负责）
+    // 5. model auto-run (optional; on desktop it is handled by ModelManagerController)
     if (config.autoRunModels) {
       _emit(RuntimeEventType.bootProgress, '执行模型自动运行');
       // ignore: unawaited_futures
@@ -197,7 +197,7 @@ class AgentOSRuntime {
     return true;
   }
 
-  /// 关闭 runtime（幂等）
+  /// Shut down the runtime (idempotent)
   Future<void> stop() async {
     if (_stopped) return;
     _stopped = true;
@@ -214,12 +214,12 @@ class AgentOSRuntime {
     }
   }
 
-  /// 执行版本数据迁移
+  /// Run the versioned data migrations
   ///
-  /// 换根导入（0.5.3）在 Hive 打开之前完成；其后按需初始化 Hive，
-  /// 再执行依赖 Hive 的版本迁移与路径重写。
+  /// The root-switch import (0.5.3) completes before Hive is opened; afterwards Hive is initialized on demand,
+  /// and then the Hive-dependent versioned migrations and path rewrites run.
   ///
-  /// 换根导入失败时仍以新根继续；0.5.3 会被标为已完成。
+  /// When the root-switch import fails, it still continues with the new root; 0.5.3 is marked as completed.
   Future<void> _runMigrations() async {
     final runner = MigrationRunner(
       appSupportPath: host.dataDir,
@@ -234,7 +234,7 @@ class AgentOSRuntime {
     }
   }
 
-  /// 清理残留进程
+  /// Clean up leftover processes
   Future<void> _cleanupOrphanedProcesses() async {
     try {
       await ProcessRegistry.instance.initialize();

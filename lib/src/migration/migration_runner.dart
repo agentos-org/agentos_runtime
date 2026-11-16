@@ -9,10 +9,10 @@ import 'migration.dart';
 import 'migrations/migration_0_5_3.dart';
 import 'support_layout.dart';
 
-/// 迁移执行引擎
+/// Migration execution engine
 ///
-/// 负责按版本顺序执行数据迁移，并持久化迁移进度。
-/// 迁移记录保存在数据根下的 `migration_state.json` 中。
+/// Responsible for running data migrations in version order and persisting migration progress.
+/// Migration records are stored in `migration_state.json` under the data root.
 class MigrationRunner {
   static final Logger _logger = AppLogger.migration;
   static const String _stateFileName = SupportLayout.migrationStateFileName;
@@ -29,16 +29,16 @@ class MigrationRunner {
         _legacyDataDirs = List.of(legacyDataDirs),
         _migrations = List.of(migrations)..sort();
 
-  /// 执行所有待运行的迁移
+  /// Run all pending migrations
   ///
-  /// [ensureHive] 在首个 [Migration.requiresHive] 迁移前（或全部完成后）调用，
-  /// 以保证换根导入发生在 Hive 打开之前。
+  /// [ensureHive] is called before the first [Migration.requiresHive] migration (or after all are done),
+  /// to guarantee that the root-switch import happens before Hive is opened.
   ///
-  /// 返回实际执行的迁移数量。
+  /// Returns the number of migrations actually executed.
   Future<int> run({required Future<void> Function() ensureHive}) async {
-    // 新根已记录 >= 0.5.3 时不再做旧根补拷/裁剪。换根导入必须在「尚未完成
-    // 0.5.3」时、且在创建空 dataDir / Hive.init 之前执行，否则 Windows 同卷
-    // 整树 rename 会被预先建出的空目录阻断。
+    // Once the new root records >= 0.5.3, no more top-up copying/pruning of the old root is done. The root-switch import must run
+    // while 0.5.3 is "not yet completed" and before creating an empty dataDir / Hive.init, otherwise on Windows the same-volume
+    // whole-tree rename would be blocked by a pre-created empty directory.
     final recordedVersion = await _readCurrentVersion();
     final skipLegacyImport = recordedVersion != null &&
         Migration.compareVersions(recordedVersion, '0.5.3') >= 0;
@@ -88,7 +88,7 @@ class MigrationRunner {
           await _writeCurrentVersion(migration.version);
           _logger.warning('Migration053: 仍将 0.5.3 标记为完成，并以新根继续启动');
         }
-        // 迁移失败后中断，避免跳过依赖的后续迁移
+        // Abort after a migration fails, to avoid skipping later migrations that depend on it
         break;
       }
     }
@@ -114,7 +114,7 @@ class MigrationRunner {
     return executedCount;
   }
 
-  /// 筛选出需要执行的迁移（版本号 > currentVersion）
+  /// Select the migrations that need to run (version > currentVersion)
   List<Migration> _pendingMigrations(String? currentVersion) {
     if (currentVersion == null) return List.of(_migrations);
     return _migrations
@@ -122,7 +122,7 @@ class MigrationRunner {
         .toList();
   }
 
-  /// 读取当前数据版本
+  /// Read the current data version
   Future<String?> _readCurrentVersion() async {
     try {
       final file = File(path.join(_appSupportPath, _stateFileName));
@@ -137,7 +137,7 @@ class MigrationRunner {
     }
   }
 
-  /// 写入当前数据版本
+  /// Write the current data version
   Future<void> _writeCurrentVersion(String version) async {
     try {
       final file = File(path.join(_appSupportPath, _stateFileName));

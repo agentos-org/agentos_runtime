@@ -4,13 +4,13 @@ import 'migrations/migration_0_3_7.dart';
 import 'migrations/migration_0_4_0.dart';
 import 'migrations/migration_0_5_3.dart';
 
-/// 所有已注册的版本迁移
+/// All registered version migrations
 ///
-/// 新增迁移时：
-/// 1. 在 `migrations/` 目录下创建迁移类（参照 Migration034）
-/// 2. 在此处 import 并添加到列表末尾
+/// When adding a migration:
+/// 1. create the migration class under the `migrations/` directory (see Migration034)
+/// 2. import it here and append it to the end of the list
 ///
-/// MigrationRunner 会自动按版本号排序执行。
+/// MigrationRunner automatically runs them in version order.
 final List<Migration> allMigrations = [
   Migration034(),
   Migration037(),

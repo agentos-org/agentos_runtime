@@ -13,8 +13,8 @@ import '../../system/system_info_service.dart';
 import '../process_registry.dart';
 import 'server_failure_extractor.dart';
 
-/// TTS 服务实例
-/// 管理 qwen3-tts-server 进程，用于文本转语音 (TTS)
+/// TTS service instance
+/// Manages the qwen3-tts-server process, used for text-to-speech (TTS)
 class TtsServiceInstance {
   static final Logger _logger = AppLogger.ttsService;
 
@@ -37,7 +37,7 @@ class TtsServiceInstance {
 
   String? get currentModelId => _currentModelId;
 
-  /// 当前子进程 PID（未运行时为 null），供监控/资源采样使用
+  /// PID of the current child process (null when not running), used for monitoring/resource sampling
   int? get pid => _serverProcess?.pid;
 
   String get apiBaseUrl => 'http://127.0.0.1:$_currentPort';
@@ -164,8 +164,8 @@ class TtsServiceInstance {
       _currentModelPath = modelPath;
       _currentModelId = modelId;
 
-      // stdout 也纳入失败原因捕获缓冲：部分二进制把错误打印到 stdout，
-      // 若只依赖 stderr，启动失败时可能既无 UI 原因也无日志可查
+      // stdout is also included in the failure reason capture buffer: some binaries print errors to stdout,
+      // and relying on stderr only could leave neither a UI reason nor logs to consult when startup fails
       _serverProcess!.stdout.transform(utf8.decoder).listen((data) {
         _captureStderr(data);
         _logger.fine(data);
@@ -187,7 +187,7 @@ class TtsServiceInstance {
         ));
       });
 
-      // 等待服务就绪或进程提前退出
+      // Wait for the service to be ready or the process to exit early
       final outcome = await _waitForServerReadyOrExit(
         timeout: const Duration(seconds: 120),
       );
@@ -316,7 +316,7 @@ class TtsServiceInstance {
     }
   }
 
-  /// 查找可用端口：优先使用首选端口，被占用时由 OS 随机分配
+  /// Find an available port: use the preferred port first, and let the OS assign one at random when it is occupied
   Future<int?> _findAvailablePort() async {
     final preferred = ModelTask.tts.preferredPort;
     if (await _tryBindPort(preferred)) {
@@ -354,7 +354,7 @@ class TtsServiceInstance {
     final possiblePaths = <String>[];
 
     final executableDir = path.dirname(Platform.resolvedExecutable);
-    // 宿主注入的查找根目录（嵌入式部署等，优先级最高）
+    // Lookup root directory injected by the host (embedded deployment, etc.; highest priority)
     if (RuntimeEnv.isBound) {
       for (final root in RuntimeEnv.binSearchPaths) {
         possiblePaths.add(path.join(root, 'bin', binDir, binaryName));
@@ -489,7 +489,7 @@ class TtsServiceInstance {
           return _TStartupOutcome.ready;
         }
       } catch (e) {
-        // 服务还未就绪
+        // The service is not ready yet
       }
     }
 
@@ -502,49 +502,49 @@ class TtsServiceInstance {
   }
 }
 
-/// TTS 服务管理器（单例）
-/// 管理 qwen3-tts-server 进程的启动、停止和生命周期
-/// 支持按模型 ID 管理多个服务实例，允许不同 TTS 模型同时运行
+/// TTS service manager (singleton)
+/// Manages the start, stop and lifecycle of the qwen3-tts-server process
+/// Supports managing multiple service instances by model ID, allowing different TTS models to run at the same time
 class TtsService {
   static TtsService? _instance;
   static TtsService get instance => _instance ??= TtsService._();
 
   TtsService._();
 
-  /// 按模型 ID 管理的服务实例
+  /// Service instances managed by model ID
   final Map<String, TtsServiceInstance> _instances = {};
 
   final _statusController = StreamController<TtsServerStatus>.broadcast();
 
   Stream<TtsServerStatus> get statusStream => _statusController.stream;
 
-  /// 是否有任何 TTS 实例在运行
+  /// Whether any TTS instance is running
   bool get isRunning => _instances.values.any((i) => i.isRunning);
 
-  /// 兼容旧接口: 返回第一个运行中实例的 modelId
+  /// Legacy-compatible interface: returns the modelId of the first running instance
   String? get runningModelId =>
       _instances.values.where((i) => i.isRunning).firstOrNull?.currentModelId;
 
-  /// 兼容旧接口: 返回第一个运行中实例的端口
+  /// Legacy-compatible interface: returns the port of the first running instance
   int? get currentPort =>
       _instances.values.where((i) => i.isRunning).firstOrNull?.currentPort;
 
-  /// 兼容旧接口: 返回第一个运行中实例的 PID
+  /// Legacy-compatible interface: returns the PID of the first running instance
   int? get pid =>
       _instances.values.where((i) => i.isRunning).firstOrNull?.pid;
 
-  /// 兼容旧接口: 返回第一个运行中实例的 API 基础地址
+  /// Legacy-compatible interface: returns the API base address of the first running instance
   String? get apiBaseUrl =>
       _instances.values.where((i) => i.isRunning).firstOrNull?.apiBaseUrl;
 
-  /// 获取所有正在运行的服务实例
+  /// Get all running service instances
   List<TtsServiceInstance> get runningInstances =>
       _instances.values.where((i) => i.isRunning).toList();
 
-  /// 获取指定模型 ID 的服务实例
+  /// Get the service instance of the given model ID
   TtsServiceInstance? getInstance(String modelId) => _instances[modelId];
 
-  /// 检查指定模型是否在运行
+  /// Check whether the given model is running
   bool isModelRunning(String modelId) =>
       _instances[modelId]?.isRunning ?? false;
 
@@ -582,7 +582,7 @@ class TtsService {
     );
   }
 
-  /// 停止指定模型的 TTS 服务
+  /// Stop the TTS service of the given model
   Future<void> stopServerByModelId(String modelId) async {
     final instance = _instances[modelId];
     if (instance != null) {
@@ -591,7 +591,7 @@ class TtsService {
     }
   }
 
-  /// 停止所有 TTS 服务（兼容旧接口）
+  /// Stop all TTS services (legacy-compatible interface)
   Future<void> stopServer() async {
     final allModelIds = _instances.keys.toList();
     for (final modelId in allModelIds) {
@@ -605,7 +605,7 @@ class TtsService {
     return running.first.healthCheck();
   }
 
-  /// 按模型 ID 健康检查
+  /// Health check by model ID
   Future<bool> healthCheckByModelId(String modelId) async {
     final instance = _instances[modelId];
     return instance?.healthCheck() ?? Future.value(false);

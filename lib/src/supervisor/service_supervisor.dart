@@ -14,10 +14,10 @@ import 'services/opentool_daemon_service.dart';
 import 'services/tts_service.dart';
 import 'services/whisper_service.dart';
 
-/// 服务编排器
+/// Service orchestrator
 ///
-/// 原 agentos_desktop 的 DaemonManager 下沉实现：
-/// 统一管理所有后台服务的生命周期。
+/// Implementation moved down from the original agentos_desktop DaemonManager:
+/// uniformly manages the lifecycle of all background services.
 class ServiceSupervisor {
   static final Logger _logger = AppLogger.daemonManager;
   static ServiceSupervisor? _instance;
@@ -27,37 +27,37 @@ class ServiceSupervisor {
 
   bool _initialized = false;
 
-  /// 是否已初始化
+  /// Whether it has been initialized
   bool get isInitialized => _initialized;
 
-  /// Agent Server 实例（liteagent server）
+  /// Agent Server instance (liteagent server)
   AgentServerService get agentServer => AgentServerService.instance;
 
-  /// OpenTool Daemon 实例
+  /// OpenTool Daemon instance
   OpentoolDaemonService get opentoolDaemon => OpentoolDaemonService.instance;
 
-  /// Embedding 服务实例
+  /// Embedding service instance
   EmbeddingService get embeddingService => EmbeddingService.instance;
 
-  /// API Gateway 实例
+  /// API Gateway instance
   GatewayHost get gateway => GatewayHost.instance;
 
-  /// Harness sidecar 实例
+  /// Harness sidecar instance
   HarnessServerService get harnessServer => HarnessServerService.instance;
 
-  /// LLM 服务实例
+  /// LLM service instance
   LlamaService get llamaService => LlamaService.instance;
 
-  /// Whisper 服务实例
+  /// Whisper service instance
   WhisperService get whisperService => WhisperService.instance;
 
-  /// TTS 服务实例
+  /// TTS service instance
   TtsService get ttsService => TtsService.instance;
 
-  /// 初始化所有守护服务
+  /// Initialize all daemon services
   ///
-  /// 返回 true 表示全部成功，false 表示 Gateway 端口被占用启动失败。
-  /// [startEmbeddings] 为 false 时不启动 embeddings（嵌入式低资源档位可关闭）。
+  /// Returns true when all succeed, and false when startup failed because the Gateway port is occupied.
+  /// When [startEmbeddings] is false, embeddings is not started (can be turned off in the embedded low-resource profile).
   Future<bool> initialize({
     bool? startEmbeddings,
     bool startHarness = true,
@@ -70,7 +70,7 @@ class ServiceSupervisor {
     final embeddingsEnabled =
         startEmbeddings ?? (RuntimeEnv.profile != RuntimeProfile.embedded);
 
-    // 1. 启动 API Gateway
+    // 1. start the API Gateway
     final gatewayStarted = await gateway.start();
     if (!gatewayStarted) {
       final failure = gateway.lastStartFailure;
@@ -82,14 +82,14 @@ class ServiceSupervisor {
       return false;
     }
 
-    // 按依赖顺序启动服务
-    // 2. 启动 Agent Server
+    // Start services in dependency order
+    // 2. start the Agent Server
     agentServer.startServer();
-    // 3. 启动 OpenTool Daemon
+    // 3. start the OpenTool Daemon
     opentoolDaemon.startDaemon();
 
-    // 4. 启动宿主唯一的 HarnessKit runtime。声明 HarnessKit 的 process
-    // App 由 Gateway 路由到该进程；App 本身不提供 Harness HTTP API。
+    // 4. start the host's single HarnessKit runtime. The process that declares HarnessKit
+    // is routed to by the Gateway for the App; the App itself does not provide a Harness HTTP API.
     if (startHarness) {
       harnessServer
           .startServer(
@@ -109,7 +109,7 @@ class ServiceSupervisor {
           });
     }
 
-    // 5. 异步启动 Embedding 服务（不阻塞主程序，因为它启动较慢且非核心依赖）
+    // 5. start the Embedding service asynchronously (does not block the main program, since it starts slowly and is not a core dependency)
     if (embeddingsEnabled) {
       // ignore: unawaited_futures
       embeddingService.startService().then((result) {
@@ -125,18 +125,18 @@ class ServiceSupervisor {
     return true;
   }
 
-  /// 停止所有守护服务
+  /// Stop all daemon services
   Future<void> shutdown() async {
-    // 按相反顺序停止服务
-    // 1. 先停止 Gateway
+    // Stop services in reverse order
+    // 1. stop the Gateway first
     await gateway.stop();
 
-    // 2. 停止 LLM/Whisper/TTS 服务（这些是用户启动的本地模型服务）
+    // 2. stop the LLM/Whisper/TTS services (these are local model services started by the user)
     await llamaService.stopAllServers();
     await whisperService.stopServer();
     await ttsService.stopServer();
 
-    // 3. 停止后端服务
+    // 3. stop the backend services
     await embeddingService.stopService();
     await harnessServer.stopServer();
     await opentoolDaemon.stopDaemon();
@@ -145,7 +145,7 @@ class ServiceSupervisor {
     _initialized = false;
   }
 
-  /// 释放资源
+  /// Release resources
   Future<void> dispose() async {
     await gateway.dispose();
     embeddingService.dispose();
