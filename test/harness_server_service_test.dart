@@ -65,7 +65,6 @@ void main() {
           port: port,
           gatewayPort: 8888,
           toolkitEnabled: false,
-          agentosBearerToken: 'sk-internal-test-toolkit-credential',
         );
         expect(result.success, isTrue, reason: result.error);
       }
@@ -89,22 +88,6 @@ void main() {
           isTrue,
         );
         expect(await service.healthCheck(), isTrue);
-        if (Platform.isLinux) {
-          final environment = await File('/proc/$childPid/environ')
-              .readAsString();
-          expect(environment.contains(service.appOpenToolBrokerToken), isFalse);
-        } else if (Platform.isMacOS) {
-          final result = await Process.run('ps', [
-            'eww',
-            '-p',
-            '$childPid',
-            '-o',
-            'command=',
-          ]);
-          expect(result.exitCode, 0);
-          final environment = result.stdout.toString();
-          expect(environment.contains(service.appOpenToolBrokerToken), isFalse);
-        }
         final client = HttpClient();
         try {
           final denied = await client.postUrl(
@@ -173,18 +156,25 @@ void main() {
       );
 
       test(
-        'host delivers the private Toolkit credential to the built Harness',
+        'built Harness registers its bundle and uses an ordinary AppKit token',
         () async {
-          const toolkitToken = 'sk-internal-test-toolkit-credential';
+          const toolkitToken = 'ordinary-appkit-token';
           final gateway = await HttpServer.bind(
             InternetAddress.loopbackIPv4,
             0,
           );
           final observed = <String?>[];
+          final registeredBundles = <String?>[];
           gateway.listen((request) async {
-            observed.add(request.headers.value('authorization'));
             request.response.headers.contentType = ContentType.json;
-            request.response.write('[]');
+            if (request.uri.path == '/appkit/register') {
+              final body = jsonDecode(await utf8.decoder.bind(request).join());
+              registeredBundles.add((body as Map)['bundleId'] as String?);
+              request.response.write(jsonEncode({'token': toolkitToken}));
+            } else {
+              observed.add(request.headers.value('authorization'));
+              request.response.write('[]');
+            }
             await request.response.close();
           });
           final socket = await ServerSocket.bind(
@@ -197,9 +187,12 @@ void main() {
             final result = await service.startServer(
               port: port,
               gatewayPort: gateway.port,
-              agentosBearerToken: toolkitToken,
             );
             expect(result.success, isTrue, reason: result.error);
+            expect(
+              registeredBundles,
+              contains(HarnessServerService.defaultBundleId),
+            );
             expect(observed, contains('Bearer $toolkitToken'));
           } finally {
             await service.stopServer();

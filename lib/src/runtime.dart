@@ -149,6 +149,7 @@ class AgentOSRuntime {
       exposeLan: config.gatewayExposeLan,
       enableHarness: config.startHarness,
       harnessPort: config.harnessPort,
+      appToolConsumerBundleIds: config.appToolConsumerBundleIds,
       notifyKitService: notifyKit,
     );
 

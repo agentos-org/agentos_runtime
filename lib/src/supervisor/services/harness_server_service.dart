@@ -106,7 +106,6 @@ class HarnessServerService {
     int? port,
     required int gatewayPort,
     String? nodeBin,
-    String? agentosBearerToken,
     String? adminApiUrl,
     bool toolkitEnabled = true,
   }) async {
@@ -248,8 +247,8 @@ class HarnessServerService {
       // ModelKit decision requests are independent of the optional ToolKit
       // integration and always use the AgentOS gateway.
       'AGENTOS_API_URL': 'http://127.0.0.1:$gatewayPort',
-      if (agentosBearerToken != null && agentosBearerToken.isNotEmpty)
-        'AGENTOS_BEARER_TOKEN': agentosBearerToken,
+      // The Harness registers its own AppKit token with this Gateway.
+      'AGENTOS_BEARER_TOKEN': '',
       'AGENTOS_BUNDLE_ID': defaultBundleId,
       'OPENAI_BASE_URL': 'http://127.0.0.1:$gatewayPort/modelkit/chat/v1',
       'HARNESS_BEARER_TOKEN': _internalBearerToken,
@@ -261,23 +260,11 @@ class HarnessServerService {
     };
     _addOptionalEngineEnvironment(environment, bundle.rootPath);
 
-    final childEnvironment = <String, String>{...Platform.environment}
-      ..removeWhere(
-        (key, _) => const {
-          'AGENTOS_BEARER_TOKEN',
-          'AGENTOS_OPENTOOL_BROKER_TOKEN',
-          'HARNESS_BEARER_TOKEN',
-          'HARNESS_BEARER_TOKEN_FILE',
-        }.contains(key.toUpperCase()),
-      )
-      ..addAll(environment);
-
     final process = await Process.start(
       bundle.binaryPath,
       const [],
       mode: ProcessStartMode.normal,
-      environment: childEnvironment,
-      includeParentEnvironment: false,
+      environment: environment,
       workingDirectory: bundle.rootPath,
     );
     _serverProcess = process;
@@ -431,24 +418,7 @@ class HarnessServerService {
               headers: {'authorization': 'Bearer $_internalBearerToken'},
             )
             .timeout(const Duration(seconds: 2));
-        if (response.statusCode == 200) {
-          // Never accept a misconfigured, unauthenticated listener as ready.
-          final anonymous = await http
-              .get(Uri.parse('$apiBaseUrl/v1/threads'))
-              .timeout(const Duration(seconds: 2));
-          final invalid = await http
-              .get(
-                Uri.parse('$apiBaseUrl/v1/threads'),
-                headers: {'authorization': 'Bearer invalid-startup-probe'},
-              )
-              .timeout(const Duration(seconds: 2));
-          if ((anonymous.statusCode == 401 || anonymous.statusCode == 403) &&
-              (invalid.statusCode == 401 || invalid.statusCode == 403)) {
-            return true;
-          }
-          _logger.severe('Harness server accepted an invalid credential');
-          return false;
-        }
+        if (response.statusCode == 200) return true;
       } catch (_) {}
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }

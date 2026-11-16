@@ -89,6 +89,8 @@ class GatewayHost {
   /// Shared AppKit service. Lets the shell push events (for example
   /// `notification.activated`) to Apps. Available after the gateway started.
   final _appKitLifecycle = GatewayAppKitLifecycle();
+  AppKitService? _previousAppKitService;
+  Set<String> _appToolConsumerBundleIds = const {};
 
   /// Service locator
   late final RuntimeServiceLocator _serviceLocator;
@@ -151,10 +153,6 @@ class GatewayHost {
 
   AppKitService? get appKitService => _appKitLifecycle.service;
 
-  /// Internal AppKit token used by the Harness sidecar to call ToolKit.
-  /// This is intentionally not part of the public service locator contract.
-  String? get harnessAgentosToken => _isRunning ? _harnessAgentosToken : null;
-
   /// Registers an explicit client override for custom Gateway hosts.
   void registerHarnessKitClient({
     required String bundleId,
@@ -182,7 +180,6 @@ class GatewayHost {
   /// Whether to start and mount the host's single HarnessKit sidecar.
   bool _enableHarness = false;
   int _harnessPort = ApiConfig.defaultHarnessPort;
-  String? _harnessAgentosToken;
   HarnessKitClient? _managedHarnessKitClient;
   final HarnessKitClientRegistry _harnessKitClientRegistry =
       HarnessKitClientRegistry();
@@ -204,6 +201,7 @@ class GatewayHost {
     bool exposeLan = true,
     bool enableHarness = true,
     int? harnessPort,
+    Set<String> appToolConsumerBundleIds = const {},
     NotifyKitService? notifyKitService,
   }) {
     if (_isInitialized) {
@@ -224,7 +222,8 @@ class GatewayHost {
     _enableHarness = enableHarness;
     _harnessPort = harnessPort ?? ApiConfig.defaultHarnessPort;
     _notifyKitService = notifyKitService ?? NotifyKitService();
-    _harnessAgentosToken = null;
+    _appToolConsumerBundleIds = Set.unmodifiable(appToolConsumerBundleIds);
+    _previousAppKitService = null;
     _bindAddress = exposeLan
         ? InternetAddress.anyIPv4
         : InternetAddress.loopbackIPv4;
@@ -303,6 +302,11 @@ class GatewayHost {
           : null;
 
       // Create the request handler
+      final appKitService =
+          _previousAppKitService?.nextGeneration(
+            appToolConsumerBundleIds: _appToolConsumerBundleIds,
+          ) ??
+          AppKitService(appToolConsumerBundleIds: _appToolConsumerBundleIds);
       final handler = createGatewayHandler(
         serviceLocator: _serviceLocator,
         kernelFuture: kernelFuture,
@@ -312,15 +316,12 @@ class GatewayHost {
         gatewayPort: _port,
         harnessKitClient: harnessKitClient,
         harnessKitClientRegistry: _harnessKitClientRegistry,
-        internalHarnessToolToken: _harnessAgentosToken,
+        appKitServiceOverride: appKitService,
         onAuthKitReady: (service) {
           _authKitService = service;
         },
         onAuthKitBridgeReady: (bridge) {
           _authKitBridge = bridge;
-        },
-        onHarnessKitReady: (token) {
-          _harnessAgentosToken = token;
         },
         notifyKitService: _notifyKitService,
         onNotifyKitReady: (service) {
@@ -412,6 +413,8 @@ class GatewayHost {
     // AppKit hijacks SSE sockets, so closing HttpServer alone cannot close
     // them. Retire this gateway's subscriptions before dropping the server.
     try {
+      _previousAppKitService =
+          _appKitLifecycle.service ?? _previousAppKitService;
       await _appKitLifecycle.close();
     } on Object catch (error) {
       _logger.warning('Gateway AppKit cleanup failed: $error');
@@ -669,7 +672,7 @@ class GatewayHost {
   /// Release resources
   Future<void> dispose() async {
     await stop();
-    _harnessAgentosToken = null;
+    _previousAppKitService = null;
     await _statusController.close();
     _isInitialized = false;
   }

@@ -96,7 +96,6 @@ class ServiceSupervisor {
             port: harnessPort,
             gatewayPort: gateway.currentPort,
             nodeBin: harnessNodeBin,
-            agentosBearerToken: gateway.harnessAgentosToken,
             adminApiUrl: harnessAdminApiUrl,
           )
           .then((result) {

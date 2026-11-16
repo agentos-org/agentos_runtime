@@ -23,9 +23,12 @@ class RuntimeConfig {
   /// Node.js path used by the Harness sidecar (for the DeepSeek engine)
   final String? harnessNodeBin;
 
-  /// AgentOS Admin API loopback URL, made available only to the Harness
-  /// process for trusted system-to-App OpenTool broker calls.
+  /// AgentOS Admin API URL passed to the Harness when configured.
   final String? harnessAdminApiUrl;
+
+  /// AppKit bundle IDs allowed to use host-provided App OpenTool functions.
+  /// Bundle IDs are currently self-declared by AppKit clients.
+  final Set<String> appToolConsumerBundleIds;
 
   /// Whether to run data migration at startup
   final bool runMigrations;
@@ -49,6 +52,7 @@ class RuntimeConfig {
     this.harnessPort = ApiConfig.defaultHarnessPort,
     this.harnessNodeBin,
     this.harnessAdminApiUrl,
+    this.appToolConsumerBundleIds = const {},
     this.runMigrations = true,
     this.cleanupOrphanedProcesses = true,
     this.autoRunModels = false,
