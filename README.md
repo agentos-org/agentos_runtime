@@ -58,7 +58,7 @@ dependencies:
     path: ../agentos_runtime
 ```
 
-Requirements: Dart SDK `^3.9.0`.
+Requirements: Dart SDK `^3.13.0`.
 
 ## Quick Start
 

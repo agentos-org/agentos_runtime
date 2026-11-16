@@ -58,7 +58,7 @@ dependencies:
     path: ../agentos_runtime
 ```
 
-环境要求：Dart SDK `^3.9.0`。
+环境要求：Dart SDK `^3.13.0`。
 
 ## 快速开始
 
