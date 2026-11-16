@@ -217,10 +217,68 @@ void main() {
       );
 
       test(
+        'rejects an old Harness that ignores the private credential',
+        () async {
+          final fakeRoot = await Directory.systemTemp.createTemp(
+            'legacy-harness-',
+          );
+          final os = Platform.isMacOS ? 'darwin' : 'linux';
+          final arch = Platform.version.toLowerCase().contains('arm64')
+              ? 'arm64'
+              : 'x64';
+          final bundle = Directory(
+            '${fakeRoot.path}/harness_server/$os-$arch/bundle',
+          );
+          final bin = Directory('${bundle.path}/bin');
+          await bin.create(recursive: true);
+          await Directory('${bundle.path}/lib').create();
+          final script = File('${bin.path}/server');
+          await script.writeAsString('''#!${Platform.resolvedExecutable}
+import 'dart:io';
+Future<void> main() async {
+  final server = await HttpServer.bind('127.0.0.1', int.parse(Platform.environment['HARNESS_PORT']!));
+  await for (final request in server) {
+    request.response.headers.contentType = ContentType.json;
+    request.response.write('[]');
+    await request.response.close();
+  }
+}
+''');
+          await Process.run('chmod', ['+x', script.path]);
+          RuntimeEnv.bind(_HarnessTestHost(data.path, fakeRoot.path));
+          final socket = await ServerSocket.bind(
+            InternetAddress.loopbackIPv4,
+            0,
+          );
+          final port = socket.port;
+          await socket.close();
+          try {
+            final result = await service.startServer(
+              port: port,
+              gatewayPort: 8888,
+              toolkitEnabled: false,
+            );
+            expect(result.success, isFalse);
+            expect(service.isRunning, isFalse);
+          } finally {
+            await service.stopServer();
+            RuntimeEnv.bind(_HarnessTestHost(data.path, bundleRoot!));
+            await fakeRoot.delete(recursive: true);
+          }
+        },
+        skip: Platform.isWindows
+            ? 'The fixture uses a Unix executable script'
+            : false,
+      );
+
+      test(
         'shared Harness starts with pipe credentials and protects the remote listener',
         () async {
           await start();
-          expect(await File('${data.path}/harness/local-bearer.key').exists(), isFalse);
+          expect(
+            await File('${data.path}/harness/local-bearer.key').exists(),
+            isFalse,
+          );
           final socketPath = Platform.environment['HARNESS_REMOTE_SOCKET']!;
           expect(
             await FileSystemEntity.type(socketPath),

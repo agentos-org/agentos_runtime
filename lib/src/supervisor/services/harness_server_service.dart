@@ -434,7 +434,25 @@ class HarnessServerService {
               headers: {'authorization': 'Bearer $_internalBearerToken'},
             )
             .timeout(const Duration(seconds: 2));
-        if (response.statusCode == 200) return true;
+        if (response.statusCode == 200) {
+          // An old or misconfigured bundle may ignore the stdin credentials
+          // and start an unauthenticated listener. Never accept it as ready.
+          final anonymous = await http
+              .get(Uri.parse('$apiBaseUrl/v1/threads'))
+              .timeout(const Duration(seconds: 2));
+          final invalid = await http
+              .get(
+                Uri.parse('$apiBaseUrl/v1/threads'),
+                headers: {'authorization': 'Bearer invalid-startup-probe'},
+              )
+              .timeout(const Duration(seconds: 2));
+          if ((anonymous.statusCode == 401 || anonymous.statusCode == 403) &&
+              (invalid.statusCode == 401 || invalid.statusCode == 403)) {
+            return true;
+          }
+          _logger.severe('Harness server accepted an invalid credential');
+          return false;
+        }
       } catch (_) {}
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
