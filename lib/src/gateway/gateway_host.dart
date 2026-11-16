@@ -14,6 +14,7 @@ import '../logging/app_logger.dart';
 import '../model/model_store.dart';
 import '../supervisor/services/harness_server_service.dart';
 import 'kernel_service_sync_coordinator.dart';
+import 'gateway_appkit_lifecycle.dart';
 
 /// Gateway server state
 enum GatewayServerState { stopped, starting, running, error }
@@ -87,7 +88,7 @@ class GatewayHost {
 
   /// Shared AppKit service. Lets the shell push events (for example
   /// `notification.activated`) to Apps. Available after the gateway started.
-  AppKitService? _appKitService;
+  final _appKitLifecycle = GatewayAppKitLifecycle();
 
   /// Service locator
   late final RuntimeServiceLocator _serviceLocator;
@@ -148,11 +149,11 @@ class GatewayHost {
 
   NotifyKitService? get notifyKitService => _notifyKitService;
 
-  AppKitService? get appKitService => _appKitService;
+  AppKitService? get appKitService => _appKitLifecycle.service;
 
   /// Internal AppKit token used by the Harness sidecar to call ToolKit.
   /// This is intentionally not part of the public service locator contract.
-  String? get harnessAgentosToken => _harnessAgentosToken;
+  String? get harnessAgentosToken => _isRunning ? _harnessAgentosToken : null;
 
   /// Registers an explicit client override for custom Gateway hosts.
   void registerHarnessKitClient({
@@ -311,6 +312,7 @@ class GatewayHost {
         gatewayPort: _port,
         harnessKitClient: harnessKitClient,
         harnessKitClientRegistry: _harnessKitClientRegistry,
+        internalHarnessToolToken: _harnessAgentosToken,
         onAuthKitReady: (service) {
           _authKitService = service;
         },
@@ -325,7 +327,7 @@ class GatewayHost {
           _notifyKitService = service;
         },
         onAppKitReady: (service) {
-          _appKitService = service;
+          _appKitLifecycle.replace(service);
         },
       );
 
@@ -379,6 +381,13 @@ class GatewayHost {
       _logger.info('API Gateway 已启动，端口: $_port');
       return true;
     } catch (e) {
+      // A failure can occur after the handler or socket was created. Release
+      // the same resources as a normal stop before allowing another start.
+      try {
+        await stop();
+      } on Object catch (cleanupError) {
+        _logger.warning('Gateway startup cleanup failed: $cleanupError');
+      }
       // The port check has passed, so an exception here is a core service initialization failure
       // (such as the SQLite native library failing to load, a non-writable data directory, a shelf binding error, etc.),
       // and must not be misreported by upper layers as "port occupied".
@@ -400,6 +409,13 @@ class GatewayHost {
   /// Stop the gateway server
   Future<void> stop() async {
     ModelStore.instance.kernelServicesSync = null;
+    // AppKit hijacks SSE sockets, so closing HttpServer alone cannot close
+    // them. Retire this gateway's subscriptions before dropping the server.
+    try {
+      await _appKitLifecycle.close();
+    } on Object catch (error) {
+      _logger.warning('Gateway AppKit cleanup failed: $error');
+    }
     final coordinator = _kernelServiceSyncCoordinator;
     _kernelServiceSyncCoordinator = null;
 
@@ -422,7 +438,6 @@ class GatewayHost {
     // The Gateway creates a new bridge on every start, so the host must re-register its handler after a restart
     _authKitBridge?.unregisterHandler();
     _authKitBridge = null;
-    _harnessAgentosToken = null;
 
     _bootstrapResult = null;
     _isRunning = false;
@@ -654,6 +669,7 @@ class GatewayHost {
   /// Release resources
   Future<void> dispose() async {
     await stop();
+    _harnessAgentosToken = null;
     await _statusController.close();
     _isInitialized = false;
   }

@@ -61,73 +61,99 @@ void main() {
         final socket = await ServerSocket.bind('127.0.0.1', 0);
         final port = socket.port;
         await socket.close();
-        final result = await service.startServer(port: port, gatewayPort: 8888);
+        final result = await service.startServer(
+          port: port,
+          gatewayPort: 8888,
+          toolkitEnabled: false,
+          agentosBearerToken: 'sk-internal-test-toolkit-credential',
+        );
         expect(result.success, isTrue, reason: result.error);
       }
 
-      test(
-        'owned process authenticates workspace registration and is removed on stop',
-        () async {
-          await start();
-          final childPid = service.pid!;
-          final records = ProcessRegistry.instance.getCurrentInstanceRecords();
+      test('owned process authenticates workspace registration and is removed on stop', () async {
+        await start();
+        final childPid = service.pid!;
+        final records = ProcessRegistry.instance.getCurrentInstanceRecords();
+        expect(
+          records.any(
+            (record) =>
+                record.pid == childPid &&
+                record.processType == ProcessType.harnessServer,
+          ),
+          isTrue,
+        );
+        expect(
+          HiveStorage.processRegistryBox.values.any(
+            (raw) => jsonDecode(raw)['pid'] == childPid,
+          ),
+          isTrue,
+        );
+        expect(await service.healthCheck(), isTrue);
+        if (Platform.isLinux) {
+          final environment = await File('/proc/$childPid/environ')
+              .readAsString();
+          expect(environment.contains(service.internalBearerToken), isFalse);
           expect(
-            records.any(
-              (record) =>
-                  record.pid == childPid &&
-                  record.processType == ProcessType.harnessServer,
-            ),
-            isTrue,
-          );
-          expect(
-            HiveStorage.processRegistryBox.values.any(
-              (raw) => jsonDecode(raw)['pid'] == childPid,
-            ),
-            isTrue,
-          );
-          expect(await service.healthCheck(), isTrue);
-          final client = HttpClient();
-          try {
-            final denied = await client.postUrl(
-              Uri.parse('${service.apiBaseUrl}/v1/workspaces'),
-            );
-            denied.headers.contentType = ContentType.json;
-            denied.write(jsonEncode({'rootPath': data.path}));
-            final deniedResponse = await denied.close();
-            expect(deniedResponse.statusCode, 401);
-            await deniedResponse.drain<void>();
-            final accepted = await client.postUrl(
-              Uri.parse('${service.apiBaseUrl}/v1/workspaces'),
-            );
-            accepted.headers.contentType = ContentType.json;
-            accepted.headers.set(
-              'authorization',
-              'Bearer ${service.internalBearerToken}',
-            );
-            accepted.write(jsonEncode({'rootPath': data.path}));
-            final response = await accepted.close();
-            expect(response.statusCode, 201);
-            final body =
-                jsonDecode(await utf8.decoder.bind(response).join()) as Map;
-            expect(body['workspace'], isA<Map>());
-          } finally {
-            client.close(force: true);
-            await service.stopServer();
-          }
-          expect(
-            ProcessRegistry.instance.getCurrentInstanceRecords().any(
-              (record) => record.pid == childPid,
-            ),
+            environment.contains('sk-internal-test-toolkit-credential'),
             isFalse,
           );
+        } else if (Platform.isMacOS) {
+          final result = await Process.run('ps', [
+            'eww',
+            '-p',
+            '$childPid',
+            '-o',
+            'command=',
+          ]);
+          expect(result.exitCode, 0);
+          final environment = result.stdout.toString();
+          expect(environment.contains(service.internalBearerToken), isFalse);
           expect(
-            HiveStorage.processRegistryBox.values.any(
-              (raw) => jsonDecode(raw)['pid'] == childPid,
-            ),
+            environment.contains('sk-internal-test-toolkit-credential'),
             isFalse,
           );
-        },
-      );
+        }
+        final client = HttpClient();
+        try {
+          final denied = await client.postUrl(
+            Uri.parse('${service.apiBaseUrl}/v1/workspaces'),
+          );
+          denied.headers.contentType = ContentType.json;
+          denied.write(jsonEncode({'rootPath': data.path}));
+          final deniedResponse = await denied.close();
+          expect(deniedResponse.statusCode, 401);
+          await deniedResponse.drain<void>();
+          final accepted = await client.postUrl(
+            Uri.parse('${service.apiBaseUrl}/v1/workspaces'),
+          );
+          accepted.headers.contentType = ContentType.json;
+          accepted.headers.set(
+            'authorization',
+            'Bearer ${service.internalBearerToken}',
+          );
+          accepted.write(jsonEncode({'rootPath': data.path}));
+          final response = await accepted.close();
+          expect(response.statusCode, 201);
+          final body =
+              jsonDecode(await utf8.decoder.bind(response).join()) as Map;
+          expect(body['workspace'], isA<Map>());
+        } finally {
+          client.close(force: true);
+          await service.stopServer();
+        }
+        expect(
+          ProcessRegistry.instance.getCurrentInstanceRecords().any(
+            (record) => record.pid == childPid,
+          ),
+          isFalse,
+        );
+        expect(
+          HiveStorage.processRegistryBox.values.any(
+            (raw) => jsonDecode(raw)['pid'] == childPid,
+          ),
+          isFalse,
+        );
+      });
 
       test(
         'unexpected sidecar exit removes its persisted process record',
@@ -152,6 +178,71 @@ void main() {
             isFalse,
           );
         },
+      );
+
+      test(
+        'pipe delivers the private Toolkit credential to the built Harness',
+        () async {
+          const toolkitToken = 'sk-internal-test-toolkit-credential';
+          final gateway = await HttpServer.bind(
+            InternetAddress.loopbackIPv4,
+            0,
+          );
+          final observed = <String?>[];
+          gateway.listen((request) async {
+            observed.add(request.headers.value('authorization'));
+            request.response.headers.contentType = ContentType.json;
+            request.response.write('[]');
+            await request.response.close();
+          });
+          final socket = await ServerSocket.bind(
+            InternetAddress.loopbackIPv4,
+            0,
+          );
+          final port = socket.port;
+          await socket.close();
+          try {
+            final result = await service.startServer(
+              port: port,
+              gatewayPort: gateway.port,
+              agentosBearerToken: toolkitToken,
+            );
+            expect(result.success, isTrue, reason: result.error);
+            expect(observed, contains('Bearer $toolkitToken'));
+          } finally {
+            await service.stopServer();
+            await gateway.close(force: true);
+          }
+        },
+      );
+
+      test(
+        'shared Harness starts with pipe credentials and protects the remote listener',
+        () async {
+          await start();
+          expect(await File('${data.path}/harness/local-bearer.key').exists(), isFalse);
+          final socketPath = Platform.environment['HARNESS_REMOTE_SOCKET']!;
+          expect(
+            await FileSystemEntity.type(socketPath),
+            FileSystemEntityType.unixDomainSock,
+          );
+          final client = HttpClient();
+          try {
+            final remotePort = Platform.environment['HARNESS_REMOTE_PORT']!;
+            final request = await client.getUrl(
+              Uri.parse('http://127.0.0.1:$remotePort/v1/threads'),
+            );
+            final response = await request.close();
+            expect(response.statusCode, HttpStatus.unauthorized);
+            await response.drain<void>();
+          } finally {
+            client.close(force: true);
+            await service.stopServer();
+          }
+        },
+        skip: Platform.environment['HARNESS_REMOTE_PORT'] == null
+            ? 'Set up remote Harness test keys and socket to exercise shared mode'
+            : false,
       );
     },
     skip: bundleRoot == null

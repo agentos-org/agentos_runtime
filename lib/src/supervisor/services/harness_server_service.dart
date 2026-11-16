@@ -185,7 +185,6 @@ class HarnessServerService {
     }
 
     final remotePortText = Platform.environment['HARNESS_REMOTE_PORT'];
-    String? localBearerFile;
     if (remotePortText != null) {
       final remotePort = int.tryParse(remotePortText);
       if (remotePort == null ||
@@ -195,9 +194,8 @@ class HarnessServerService {
           !await _isPortAvailable(remotePort)) {
         throw StateError('Harness remote port is invalid or occupied');
       }
-      if (!await File(
-        path.join(bundle.rootPath, 'ui', 'index.html'),
-      ).exists()) {
+      if (!await File(path.join(bundle.rootPath, 'ui', 'index.html'))
+          .exists()) {
         throw StateError('Harness shared WebUI is missing from the bundle');
       }
       final socketPath = Platform.environment['HARNESS_REMOTE_SOCKET'];
@@ -226,14 +224,6 @@ class HarnessServerService {
         }
         await File(socketPath).delete();
       }
-      final tokenFile = File(path.join(dataDir, 'local-bearer.key'));
-      await tokenFile.create();
-      final permission = await Process.run('chmod', ['0600', tokenFile.path]);
-      if (permission.exitCode != 0) {
-        throw StateError('Cannot secure Harness local token');
-      }
-      await tokenFile.writeAsString(_internalBearerToken, flush: true);
-      localBearerFile = tokenFile.path;
     }
 
     final environment = <String, String>{
@@ -246,31 +236,53 @@ class HarnessServerService {
           ? ''
           : path.join(bundle.rootPath, 'ui'),
       if (remotePortText != null) 'HARNESS_STATIC_PREFIX': '/apps/harness/',
-      if (localBearerFile != null) 'HARNESS_BEARER_TOKEN_FILE': localBearerFile,
+      'HARNESS_HOST_CREDENTIALS_STDIN': '1',
       // ModelKit decision requests are independent of the optional ToolKit
       // integration and always use the AgentOS gateway.
       'AGENTOS_API_URL': 'http://127.0.0.1:$gatewayPort',
-      if (agentosBearerToken != null && agentosBearerToken.isNotEmpty)
-        'AGENTOS_BEARER_TOKEN': agentosBearerToken,
       'AGENTOS_BUNDLE_ID': defaultBundleId,
       'OPENAI_BASE_URL': 'http://127.0.0.1:$gatewayPort/modelkit/chat/v1',
-      'HARNESS_BEARER_TOKEN': _internalBearerToken,
       if (adminApiUrl != null && adminApiUrl.isNotEmpty)
         'AGENTOS_ADMIN_API_URL': adminApiUrl,
-      'AGENTOS_OPENTOOL_BROKER_TOKEN': _sharedAppOpenToolBrokerToken,
       'HARNESS_DB_PATH': path.join(dataDir, 'harness.sqlite'),
       'DATA_DIR': dataDir,
       if (nodeBin != null && nodeBin.trim().isNotEmpty) 'NODE_BIN': nodeBin,
     };
     _addOptionalEngineEnvironment(environment, bundle.rootPath);
 
+    final childEnvironment = <String, String>{...Platform.environment}
+      ..removeWhere(
+        (key, _) => const {
+          'AGENTOS_BEARER_TOKEN',
+          'AGENTOS_OPENTOOL_BROKER_TOKEN',
+          'HARNESS_BEARER_TOKEN',
+          'HARNESS_BEARER_TOKEN_FILE',
+        }.contains(key.toUpperCase()),
+      )
+      ..addAll(environment);
+
     final process = await Process.start(
       bundle.binaryPath,
       const [],
       mode: ProcessStartMode.normal,
-      environment: environment,
+      environment: childEnvironment,
+      includeParentEnvironment: false,
       workingDirectory: bundle.rootPath,
     );
+    try {
+      process.stdin.writeln(
+        jsonEncode({
+          'harness': _internalBearerToken,
+          if (agentosBearerToken != null && agentosBearerToken.isNotEmpty)
+            'toolkit': agentosBearerToken,
+        }),
+      );
+      await process.stdin.flush();
+      await process.stdin.close();
+    } on Object {
+      process.kill();
+      rethrow;
+    }
     _serverProcess = process;
     // Persist ownership so a host crash cannot leave a listener carrying the
     // previous instance's internal bearer token behind on the next startup.
