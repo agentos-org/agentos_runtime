@@ -407,14 +407,15 @@ class HarnessServerService {
   }
 
   Future<bool> _waitForServerReady(Process process) async {
-    // Keep startup probing bounded while the Harness HTTP listener initializes.
-    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    // Initial startup can include a one-time migration of large histories.
+    // Process exit is still detected immediately by _serverProcess below.
+    final deadline = DateTime.now().add(const Duration(minutes: 5));
     while (DateTime.now().isBefore(deadline)) {
       if (_serverProcess != process) return false;
       try {
         final response = await http
             .get(
-              Uri.parse('$apiBaseUrl/v1/threads'),
+              Uri.parse('$apiBaseUrl/healthz'),
               headers: {'authorization': 'Bearer $_internalBearerToken'},
             )
             .timeout(const Duration(seconds: 2));
