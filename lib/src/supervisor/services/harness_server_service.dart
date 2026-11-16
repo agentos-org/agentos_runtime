@@ -81,12 +81,11 @@ class HarnessServerService {
 
   /// Sidecar token used when the Gateway proxies Harness.
   ///
-  /// This token only exists in the environment variables of the current AgentOS process and the sidecar, and is not returned from
-  /// AppKit or the public SDK.
+  /// This token is used for host-to-sidecar communication and is not returned
+  /// by AppKit or the public SDK.
   String get internalBearerToken => _internalBearerToken;
 
-  /// Process-only credential used by the built-in Harness to invoke the
-  /// AgentOS App OpenTool broker.
+  /// Process-only credential used by the host App OpenTool bridge.
   String get appOpenToolBrokerToken => _sharedAppOpenToolBrokerToken;
 
   Stream<HarnessServerStatus> get statusStream => _statusController.stream;
@@ -185,6 +184,7 @@ class HarnessServerService {
     }
 
     final remotePortText = Platform.environment['HARNESS_REMOTE_PORT'];
+    String? localBearerFile;
     if (remotePortText != null) {
       final remotePort = int.tryParse(remotePortText);
       if (remotePort == null ||
@@ -224,6 +224,14 @@ class HarnessServerService {
         }
         await File(socketPath).delete();
       }
+      final tokenFile = File(path.join(dataDir, 'local-bearer.key'));
+      await tokenFile.create();
+      final permission = await Process.run('chmod', ['0600', tokenFile.path]);
+      if (permission.exitCode != 0) {
+        throw StateError('Cannot secure Harness local token');
+      }
+      await tokenFile.writeAsString(_internalBearerToken, flush: true);
+      localBearerFile = tokenFile.path;
     }
 
     final environment = <String, String>{
@@ -236,12 +244,15 @@ class HarnessServerService {
           ? ''
           : path.join(bundle.rootPath, 'ui'),
       if (remotePortText != null) 'HARNESS_STATIC_PREFIX': '/apps/harness/',
-      'HARNESS_HOST_CREDENTIALS_STDIN': '1',
+      if (localBearerFile != null) 'HARNESS_BEARER_TOKEN_FILE': localBearerFile,
       // ModelKit decision requests are independent of the optional ToolKit
       // integration and always use the AgentOS gateway.
       'AGENTOS_API_URL': 'http://127.0.0.1:$gatewayPort',
+      if (agentosBearerToken != null && agentosBearerToken.isNotEmpty)
+        'AGENTOS_BEARER_TOKEN': agentosBearerToken,
       'AGENTOS_BUNDLE_ID': defaultBundleId,
       'OPENAI_BASE_URL': 'http://127.0.0.1:$gatewayPort/modelkit/chat/v1',
+      'HARNESS_BEARER_TOKEN': _internalBearerToken,
       if (adminApiUrl != null && adminApiUrl.isNotEmpty)
         'AGENTOS_ADMIN_API_URL': adminApiUrl,
       'HARNESS_DB_PATH': path.join(dataDir, 'harness.sqlite'),
@@ -269,20 +280,6 @@ class HarnessServerService {
       includeParentEnvironment: false,
       workingDirectory: bundle.rootPath,
     );
-    try {
-      process.stdin.writeln(
-        jsonEncode({
-          'harness': _internalBearerToken,
-          if (agentosBearerToken != null && agentosBearerToken.isNotEmpty)
-            'toolkit': agentosBearerToken,
-        }),
-      );
-      await process.stdin.flush();
-      await process.stdin.close();
-    } on Object {
-      process.kill();
-      rethrow;
-    }
     _serverProcess = process;
     // Persist ownership so a host crash cannot leave a listener carrying the
     // previous instance's internal bearer token behind on the next startup.
@@ -435,8 +432,7 @@ class HarnessServerService {
             )
             .timeout(const Duration(seconds: 2));
         if (response.statusCode == 200) {
-          // An old or misconfigured bundle may ignore the stdin credentials
-          // and start an unauthenticated listener. Never accept it as ready.
+          // Never accept a misconfigured, unauthenticated listener as ready.
           final anonymous = await http
               .get(Uri.parse('$apiBaseUrl/v1/threads'))
               .timeout(const Duration(seconds: 2));

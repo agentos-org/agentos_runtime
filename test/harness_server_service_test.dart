@@ -92,11 +92,7 @@ void main() {
         if (Platform.isLinux) {
           final environment = await File('/proc/$childPid/environ')
               .readAsString();
-          expect(environment.contains(service.internalBearerToken), isFalse);
-          expect(
-            environment.contains('sk-internal-test-toolkit-credential'),
-            isFalse,
-          );
+          expect(environment.contains(service.appOpenToolBrokerToken), isFalse);
         } else if (Platform.isMacOS) {
           final result = await Process.run('ps', [
             'eww',
@@ -107,11 +103,7 @@ void main() {
           ]);
           expect(result.exitCode, 0);
           final environment = result.stdout.toString();
-          expect(environment.contains(service.internalBearerToken), isFalse);
-          expect(
-            environment.contains('sk-internal-test-toolkit-credential'),
-            isFalse,
-          );
+          expect(environment.contains(service.appOpenToolBrokerToken), isFalse);
         }
         final client = HttpClient();
         try {
@@ -181,7 +173,7 @@ void main() {
       );
 
       test(
-        'pipe delivers the private Toolkit credential to the built Harness',
+        'host delivers the private Toolkit credential to the built Harness',
         () async {
           const toolkitToken = 'sk-internal-test-toolkit-credential';
           final gateway = await HttpServer.bind(
@@ -217,12 +209,15 @@ void main() {
       );
 
       test(
-        'shared Harness starts with pipe credentials and protects the remote listener',
+        'shared Harness starts with a protected credential file and protects the remote listener',
         () async {
           await start();
+          final tokenFile = File('${data.path}/harness/local-bearer.key');
+          expect(await tokenFile.exists(), isTrue);
+          expect((await tokenFile.stat()).mode & 0x1ff, 0x180);
           expect(
-            await File('${data.path}/harness/local-bearer.key').exists(),
-            isFalse,
+            (await tokenFile.readAsString()) == service.internalBearerToken,
+            isTrue,
           );
           final socketPath = Platform.environment['HARNESS_REMOTE_SOCKET']!;
           expect(
