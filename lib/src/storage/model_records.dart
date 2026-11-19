@@ -156,6 +156,19 @@ class RemoteModelRecord {
   final int? maxOutputTokens;
   final bool isDisabled;
 
+  /// ID of the benefit card this platform model is served through; null or blank for every other model.
+  ///
+  /// Together with [benefitCardName] it only describes the model, the stored [name] / [alias] stay the plain
+  /// model values. The gateway lists them as flat fields next to the model (`isBenefitCard`, `benefitCardId`,
+  /// `benefitCardName`), so same-named models served through different cards or the plan can be told apart.
+  final String? benefitCardId;
+
+  /// Display name of the benefit card named by [benefitCardId]; null or blank when unknown.
+  final String? benefitCardName;
+
+  /// Whether this model is served through a benefit card.
+  bool get isBenefitCard => (benefitCardId?.trim() ?? '').isNotEmpty;
+
   const RemoteModelRecord({
     required this.id,
     required this.name,
@@ -172,6 +185,8 @@ class RemoteModelRecord {
     this.contextSize,
     this.maxOutputTokens,
     this.isDisabled = false,
+    this.benefitCardId,
+    this.benefitCardName,
   });
 }
 
@@ -462,6 +477,8 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     int? contextSize;
     int? maxOutputTokens;
     bool isDisabled = false;
+    String? benefitCardName;
+    String? benefitCardId;
 
     for (var i = 0; i < fieldCount; i++) {
       final tag = reader.readByte();
@@ -511,6 +528,13 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
         case 14:
           maxOutputTokens = reader.read() as int?;
           break;
+        case 15:
+          // Tag 15 keeps the slot of the earlier `groupName` field, which held the benefit card name.
+          benefitCardName = reader.read() as String?;
+          break;
+        case 16:
+          benefitCardId = reader.read() as String?;
+          break;
         default:
           reader.read();
       }
@@ -532,12 +556,14 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
       contextSize: contextSize,
       maxOutputTokens: maxOutputTokens,
       isDisabled: isDisabled,
+      benefitCardId: benefitCardId,
+      benefitCardName: benefitCardName,
     );
   }
 
   @override
   void write(BinaryWriter writer, RemoteModelRecord obj) {
-    writer.writeByte(15);
+    writer.writeByte(17);
     writer.writeByte(0);
     writer.writeString(obj.id);
     writer.writeByte(1);
@@ -568,6 +594,10 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     writer.writeBool(obj.isDisabled);
     writer.writeByte(14);
     writer.write(obj.maxOutputTokens);
+    writer.writeByte(15);
+    writer.write(obj.benefitCardName);
+    writer.writeByte(16);
+    writer.write(obj.benefitCardId);
   }
 }
 

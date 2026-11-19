@@ -1314,6 +1314,11 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       baseUrl: remote.baseUrl,
       apiKey: remote.apiKey,
       isCustom: isCustom,
+      // A benefit card model stays a platform model (same `source`, plain name / alias); the flat fields
+      // tell which card it belongs to.
+      isBenefitCard: remote.isBenefitCard,
+      benefitCardId: remote.isBenefitCard ? remote.benefitCardId?.trim() : null,
+      benefitCardName: remote.isBenefitCard ? remote.benefitCardName?.trim() : null,
       task: remote.task.name,
       inputModalities: _modalityValues(remote.inputModalities),
       outputModalities: _modalityValues(remote.outputModalities),

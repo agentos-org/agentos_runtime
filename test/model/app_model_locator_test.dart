@@ -333,6 +333,136 @@ void main() {
       expect(toggled.maxOutputTokens, 1024);
     });
 
+    test('自定义模型切换禁用状态后保留权益卡字段', () async {
+      await ModelStore.instance.setCustomRemoteModels(const [
+        RemoteModelRecord(
+          id: 'custom-card',
+          name: 'custom-card-model',
+          baseUrl: 'http://127.0.0.1:3',
+          benefitCardId: 'card-x',
+          benefitCardName: 'Card X',
+        ),
+      ]);
+
+      expect(
+        await ModelStore.instance.toggleCustomRemoteModelDisabled(
+          'custom-card',
+        ),
+        isTrue,
+      );
+      final toggled = ModelStore.instance.customRemoteModels.single;
+      expect(toggled.benefitCardId, 'card-x');
+      expect(toggled.benefitCardName, 'Card X');
+    });
+
+    test('权益卡模型仍是 platform，名称与别名保持原样，并平铺权益卡字段', () async {
+      await ModelStore.instance.setPlatformRemoteModels(const [
+        RemoteModelRecord(
+          id: 'bc_1',
+          name: 'gpt-x',
+          alias: 'gpt',
+          baseUrl: 'http://127.0.0.1:2',
+          benefitCardId: 'card-a',
+          benefitCardName: 'Card A',
+        ),
+        RemoteModelRecord(
+          id: 'subscription:gpt',
+          name: 'gpt-x',
+          alias: 'gpt',
+          baseUrl: 'http://127.0.0.1:2',
+        ),
+      ], persist: false);
+
+      final models = await locator.getLlmModelList();
+      final card = models.singleWhere((m) => m.isBenefitCard);
+      final plan = models.singleWhere((m) => !m.isBenefitCard && m.name == 'gpt-x');
+
+      expect(card.source, LlmModelSource.platform);
+      expect(card.name, 'gpt-x');
+      expect(card.alias, 'gpt');
+      expect(card.benefitCardId, 'card-a');
+      expect(card.benefitCardName, 'Card A');
+      expect(card.toJson()['isBenefitCard'], isTrue);
+      expect(card.toJson()['benefitCardId'], 'card-a');
+      expect(card.toJson()['benefitCardName'], 'Card A');
+
+      // The plan model is listed as before, without any card field.
+      expect(plan.source, LlmModelSource.platform);
+      expect(plan.alias, 'gpt');
+      expect(plan.benefitCardId, isNull);
+      expect(plan.benefitCardName, isNull);
+      expect(plan.toJson().containsKey('isBenefitCard'), isFalse);
+
+      // Same plain name twice, told apart by the id and the card fields.
+      expect(card.id, isNot(plan.id));
+    });
+
+    test('权益卡字段不改变模型 id，存储记录保持原样', () async {
+      await ModelStore.instance.setPlatformRemoteModels(const [
+        RemoteModelRecord(
+          id: 'bc_1',
+          name: 'gpt-x',
+          baseUrl: 'http://127.0.0.1:2',
+        ),
+      ], persist: false);
+      final withoutCard = (await locator.getLlmModelList())
+          .singleWhere((m) => m.name == 'gpt-x');
+
+      await ModelStore.instance.setPlatformRemoteModels(const [
+        RemoteModelRecord(
+          id: 'bc_1',
+          name: 'gpt-x',
+          baseUrl: 'http://127.0.0.1:2',
+          benefitCardId: 'card-a',
+          benefitCardName: 'Card A',
+        ),
+      ], persist: false);
+      final withCard = (await locator.getLlmModelList())
+          .singleWhere((m) => m.name == 'gpt-x');
+
+      expect(withCard.id, withoutCard.id);
+      expect(withCard.isBenefitCard, isTrue);
+      expect(withoutCard.isBenefitCard, isFalse);
+
+      final stored = ModelStore.instance.platformRemoteModels.single;
+      expect(stored.name, 'gpt-x');
+      expect(stored.benefitCardId, 'card-a');
+    });
+
+    test('卡 id 为空白时不算权益卡模型，也不下发任何权益卡字段', () async {
+      await ModelStore.instance.setPlatformRemoteModels(const [
+        RemoteModelRecord(
+          id: 'blank-card',
+          name: 'blank-card-model',
+          baseUrl: 'http://127.0.0.1:2',
+          benefitCardId: '   ',
+          benefitCardName: 'Orphan name',
+        ),
+      ], persist: false);
+
+      final model = (await locator.getLlmModelList())
+          .singleWhere((m) => m.name == 'blank-card-model');
+
+      expect(model.isBenefitCard, isFalse);
+      expect(model.benefitCardId, isNull);
+      expect(model.benefitCardName, isNull);
+      expect(model.toJson().containsKey('benefitCardName'), isFalse);
+    });
+
+    test('RemoteModelRecord.isBenefitCard 只取决于卡 id', () {
+      expect(const RemoteModelRecord(id: 'c', name: 'n').isBenefitCard, isFalse);
+      expect(
+        const RemoteModelRecord(id: 'c', name: 'n', benefitCardName: 'Only name')
+            .isBenefitCard,
+        isFalse,
+      );
+      expect(
+        const RemoteModelRecord(id: 'c', name: 'n', benefitCardId: 'x')
+            .isBenefitCard,
+        isTrue,
+      );
+    });
+
     test('Hive 持久化后重新打开仍能读回 maxOutputTokens', () async {
       final customBox = HiveStorage.customRemoteModelsBox;
       final appBox = HiveStorage.appModelsBox;
@@ -346,6 +476,15 @@ void main() {
           name: 'persist-custom-model',
           contextSize: 8192,
           maxOutputTokens: 2048,
+          benefitCardId: 'card-a',
+          benefitCardName: 'Card A',
+        ),
+      );
+      await customBox.put(
+        'persist-ungrouped',
+        const RemoteModelRecord(
+          id: 'persist-ungrouped',
+          name: 'persist-ungrouped-model',
         ),
       );
       await appBox.put(
@@ -369,6 +508,11 @@ void main() {
         expect(custom.contextSize, 8192);
         expect(custom.maxOutputTokens, 2048);
         expect(custom.isDisabled, isFalse);
+        expect(custom.benefitCardId, 'card-a');
+        expect(custom.benefitCardName, 'Card A');
+        final ungrouped = reopenedCustom.get('persist-ungrouped')!;
+        expect(ungrouped.benefitCardId, isNull);
+        expect(ungrouped.benefitCardName, isNull);
 
         final app = reopenedApp.get('persist-app')!;
         expect(app.contextSize, 16384);
@@ -377,6 +521,7 @@ void main() {
         expect(app.appName, 'Example');
       } finally {
         await reopenedCustom.delete('persist-custom');
+        await reopenedCustom.delete('persist-ungrouped');
         await reopenedApp.delete('persist-app');
       }
     });
