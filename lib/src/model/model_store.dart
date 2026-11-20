@@ -282,6 +282,7 @@ class ModelStore {
       isDisabled: !m.isDisabled,
       benefitCardId: m.benefitCardId,
       benefitCardName: m.benefitCardName,
+      billingType: m.billingType,
     );
     _customRemoteModels = list;
     await _persistCustomRemoteModels();

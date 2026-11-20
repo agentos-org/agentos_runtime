@@ -1,3 +1,4 @@
+import 'package:agentos_api/agentos_api.dart' show LlmModelBillingType;
 import 'package:hive/hive.dart';
 
 import '../model/model_provider.dart';
@@ -169,6 +170,12 @@ class RemoteModelRecord {
   /// Whether this model is served through a benefit card.
   bool get isBenefitCard => (benefitCardId?.trim() ?? '').isNotEmpty;
 
+  /// How this platform model is billed (free / in plan / pay as you go); null when unknown.
+  ///
+  /// Only the gateway's system models that are not benefit card models carry it, so it is ignored for a record with
+  /// a [benefitCardId]. It is persisted as the wire name of [LlmModelBillingType].
+  final LlmModelBillingType? billingType;
+
   const RemoteModelRecord({
     required this.id,
     required this.name,
@@ -187,6 +194,7 @@ class RemoteModelRecord {
     this.isDisabled = false,
     this.benefitCardId,
     this.benefitCardName,
+    this.billingType,
   });
 }
 
@@ -479,6 +487,7 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     bool isDisabled = false;
     String? benefitCardName;
     String? benefitCardId;
+    LlmModelBillingType? billingType;
 
     for (var i = 0; i < fieldCount; i++) {
       final tag = reader.readByte();
@@ -535,6 +544,10 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
         case 16:
           benefitCardId = reader.read() as String?;
           break;
+        case 17:
+          // Stored as the wire name; a value this version does not know reads as unknown.
+          billingType = LlmModelBillingType.tryParse(reader.read() as String?);
+          break;
         default:
           reader.read();
       }
@@ -558,12 +571,13 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
       isDisabled: isDisabled,
       benefitCardId: benefitCardId,
       benefitCardName: benefitCardName,
+      billingType: billingType,
     );
   }
 
   @override
   void write(BinaryWriter writer, RemoteModelRecord obj) {
-    writer.writeByte(17);
+    writer.writeByte(18);
     writer.writeByte(0);
     writer.writeString(obj.id);
     writer.writeByte(1);
@@ -598,6 +612,8 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     writer.write(obj.benefitCardName);
     writer.writeByte(16);
     writer.write(obj.benefitCardId);
+    writer.writeByte(17);
+    writer.write(obj.billingType?.wireName);
   }
 }
 

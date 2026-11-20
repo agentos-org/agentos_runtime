@@ -463,6 +463,95 @@ void main() {
       );
     });
 
+    test('系统模型下发 billingType，权益卡模型不带 billingType', () async {
+      await ModelStore.instance.setPlatformRemoteModels(const [
+        RemoteModelRecord(
+          id: 'subscription:free-model',
+          name: 'free-model',
+          baseUrl: 'http://127.0.0.1:2',
+          billingType: LlmModelBillingType.free,
+        ),
+        RemoteModelRecord(
+          id: 'subscription:plan-model',
+          name: 'plan-model',
+          baseUrl: 'http://127.0.0.1:2',
+          billingType: LlmModelBillingType.plan,
+        ),
+        RemoteModelRecord(
+          id: 'bc_payg',
+          name: 'payg-model',
+          baseUrl: 'http://127.0.0.1:2',
+          billingType: LlmModelBillingType.payAsYouGo,
+        ),
+        RemoteModelRecord(
+          id: 'bc_card',
+          name: 'card-model',
+          baseUrl: 'http://127.0.0.1:2',
+          benefitCardId: 'card-a',
+          benefitCardName: 'Card A',
+          // Stale value: a benefit card model is billed through its card.
+          billingType: LlmModelBillingType.payAsYouGo,
+        ),
+        RemoteModelRecord(
+          id: 'unknown-billing',
+          name: 'unknown-model',
+          baseUrl: 'http://127.0.0.1:2',
+        ),
+      ], persist: false);
+
+      final models = {
+        for (final m in await locator.getLlmModelList()) m.name: m,
+      };
+
+      expect(models['free-model']!.billingType, LlmModelBillingType.free);
+      expect(models['free-model']!.toJson()['billingType'], 'free');
+      expect(models['plan-model']!.toJson()['billingType'], 'plan');
+      expect(models['payg-model']!.toJson()['billingType'], 'payAsYouGo');
+
+      expect(models['card-model']!.isBenefitCard, isTrue);
+      expect(models['card-model']!.billingType, isNull);
+      expect(models['card-model']!.toJson().containsKey('billingType'), isFalse);
+
+      expect(models['unknown-model']!.billingType, isNull);
+      expect(models['unknown-model']!.toJson().containsKey('billingType'), isFalse);
+    });
+
+    test('自定义模型即使记录里有 billingType 也不下发', () async {
+      await ModelStore.instance.setCustomRemoteModels(const [
+        RemoteModelRecord(
+          id: 'custom-billing',
+          name: 'custom-billing-model',
+          baseUrl: 'http://127.0.0.1:3',
+          billingType: LlmModelBillingType.free,
+        ),
+      ]);
+
+      final model = (await locator.getLlmModelList())
+          .singleWhere((m) => m.name == 'custom-billing-model');
+
+      expect(model.source, LlmModelSource.custom);
+      expect(model.billingType, isNull);
+      expect(model.toJson().containsKey('billingType'), isFalse);
+    });
+
+    test('切换禁用状态时保留 billingType', () async {
+      await ModelStore.instance.setCustomRemoteModels(const [
+        RemoteModelRecord(
+          id: 'custom-keep',
+          name: 'custom-keep-model',
+          baseUrl: 'http://127.0.0.1:3',
+          billingType: LlmModelBillingType.plan,
+        ),
+      ]);
+
+      await ModelStore.instance.toggleCustomRemoteModelDisabled('custom-keep');
+
+      expect(
+        ModelStore.instance.customRemoteModels.single.billingType,
+        LlmModelBillingType.plan,
+      );
+    });
+
     test('Hive 持久化后重新打开仍能读回 maxOutputTokens', () async {
       final customBox = HiveStorage.customRemoteModelsBox;
       final appBox = HiveStorage.appModelsBox;
@@ -478,6 +567,14 @@ void main() {
           maxOutputTokens: 2048,
           benefitCardId: 'card-a',
           benefitCardName: 'Card A',
+        ),
+      );
+      await customBox.put(
+        'persist-billing',
+        const RemoteModelRecord(
+          id: 'persist-billing',
+          name: 'persist-billing-model',
+          billingType: LlmModelBillingType.payAsYouGo,
         ),
       );
       await customBox.put(
@@ -513,6 +610,12 @@ void main() {
         final ungrouped = reopenedCustom.get('persist-ungrouped')!;
         expect(ungrouped.benefitCardId, isNull);
         expect(ungrouped.benefitCardName, isNull);
+        expect(ungrouped.billingType, isNull);
+        expect(custom.billingType, isNull);
+        expect(
+          reopenedCustom.get('persist-billing')!.billingType,
+          LlmModelBillingType.payAsYouGo,
+        );
 
         final app = reopenedApp.get('persist-app')!;
         expect(app.contextSize, 16384);
@@ -521,6 +624,7 @@ void main() {
         expect(app.appName, 'Example');
       } finally {
         await reopenedCustom.delete('persist-custom');
+        await reopenedCustom.delete('persist-billing');
         await reopenedCustom.delete('persist-ungrouped');
         await reopenedApp.delete('persist-app');
       }

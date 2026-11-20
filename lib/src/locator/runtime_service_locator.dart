@@ -1319,6 +1319,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       isBenefitCard: remote.isBenefitCard,
       benefitCardId: remote.isBenefitCard ? remote.benefitCardId?.trim() : null,
       benefitCardName: remote.isBenefitCard ? remote.benefitCardName?.trim() : null,
+      // Billing type is for system models only; a benefit card model is billed through its card.
+      billingType: remote.isBenefitCard || isCustom ? null : remote.billingType,
       task: remote.task.name,
       inputModalities: _modalityValues(remote.inputModalities),
       outputModalities: _modalityValues(remote.outputModalities),
