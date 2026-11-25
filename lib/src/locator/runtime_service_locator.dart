@@ -73,15 +73,13 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   TlsCertificateManager? _tlsCertManager;
   String? _saveDirectory;
 
-  final Map<String, DiscoveryRegistration> _savedRegistrations = {};
   final _peerEventProxy = StreamController<PeerDeviceEvent>.broadcast();
   StreamSubscription<PeerDeviceEvent>? _peerEventPipe;
 
   /// The receive policy is held by the locator: the host may set the policy before the nearby transfer service is created,
   /// and the service is also destroyed/rebuilt along with the switch, so the policy must not be lost together with the service.
-  /// The key is the bundleId; null corresponds to [_defaultReceivePolicyKey].
-  static const String _defaultReceivePolicyKey = '_default';
-  final Map<String, FileReceivePolicy> _receivePolicies = {};
+  /// A single device-wide policy applies to every incoming transfer.
+  FileReceivePolicy _receivePolicy = FileReceivePolicy.autoAccept;
 
   /// Stable proxy of the file transfer related event streams: the streams subscribers get do not become invalid when the service is rebuilt.
   final _pendingTransferProxy =
@@ -173,10 +171,6 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         _peerEventProxy.add,
       );
 
-      for (final reg in _savedRegistrations.values) {
-        _peerDiscoveryService!.registerApp(reg);
-      }
-
       final saveDir = _saveDirectory ?? _defaultDownloadsDir;
       _retireFileTransferService(_fileTransferService);
       final service = FileTransferService(
@@ -188,7 +182,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       _fileTransferService = service;
 
       // Restore the receive policy and attach the event proxy before the service starts listening, to avoid a window where the policy is unset (auto-receive).
-      _applyReceivePolicies(service);
+      service.setReceivePolicy(_receivePolicy);
       _attachFileServicePipes(service);
       await service.start();
 
@@ -205,16 +199,6 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       _peerDiscoveryService = null;
       _retireFileTransferService(null);
       _fileTransferService = null;
-    }
-  }
-
-  /// Apply the saved receive policy to the (newly created) file transfer service.
-  void _applyReceivePolicies(FileTransferService service) {
-    for (final entry in _receivePolicies.entries) {
-      service.setReceivePolicy(
-        entry.value,
-        bundleId: entry.key == _defaultReceivePolicyKey ? null : entry.key,
-      );
     }
   }
 
@@ -293,18 +277,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   Stream<PeerDeviceEvent> get peerEventStream => _peerEventProxy.stream;
 
   @override
-  PeerDevice selfDeviceAsPeer({String? excludeBundleId}) {
-    final allRegs = _peerDiscoveryService?.registeredApps ?? const [];
-    final apps = allRegs
-        .where((r) => r.bundleId != excludeBundleId)
-        .map((r) => PeerApp(
-              bundleId: r.bundleId,
-              userId: r.userId,
-              username: r.username,
-              appName: r.appName,
-            ))
-        .toList();
-
+  PeerDevice selfDeviceAsPeer() {
     return PeerDevice(
       deviceId: _deviceFingerprint,
       name: _userProfile?.name ?? _deviceDisplayName,
@@ -313,34 +286,14 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       deviceType: 'desktop',
       host: '127.0.0.1',
       port: PeerDiscoveryService.multicastPort,
-      apps: apps,
     );
   }
 
-  @override
-  void registerDiscoveryApp(DiscoveryRegistration registration) {
-    _savedRegistrations[registration.bundleId] = registration;
-    _peerDiscoveryService?.registerApp(registration);
-  }
-
-  @override
-  void unregisterDiscoveryApp(String bundleId) {
-    _savedRegistrations.remove(bundleId);
-    _peerDiscoveryService?.unregisterApp(bundleId);
-  }
-
-  @override
-  List<DiscoveryRegistration> get registeredApps =>
-      _peerDiscoveryService?.registeredApps ?? const [];
-
-  @override
   @override
   Future<TransferSession> sendFiles({
     required String targetDeviceId,
     required String bundleId,
     required List<TransferFileInfo> files,
-    String? userId,
-    String? targetBundleId,
     String? targetHost,
     int? targetPort,
   }) async {
@@ -349,8 +302,6 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         transferId: 'err-${DateTime.now().millisecondsSinceEpoch}',
         targetDeviceId: targetDeviceId,
         bundleId: bundleId,
-        userId: userId,
-        targetBundleId: targetBundleId,
         files: files,
         state: TransferState.failed,
         errorMessage: 'Transfer service not running',
@@ -360,8 +311,6 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       targetDeviceId: targetDeviceId,
       bundleId: bundleId,
       files: files,
-      userId: userId,
-      targetBundleId: targetBundleId,
       targetHost: targetHost,
       targetPort: targetPort,
     );
@@ -490,18 +439,16 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   Future<bool> cancelReceiveSession(String sessionId) async =>
       await _fileTransferService?.cancelReceiveSession(sessionId) ?? false;
 
-  // --- Transfer History (scoped by deviceId:userId) ---
+  // --- Transfer History (scoped by device fingerprint) ---
 
-  String _historyScope(String? userId) =>
-      '$_deviceFingerprint:${userId ?? ''}';
+  String get _historyScope => '$_deviceFingerprint:';
 
   /// Add a completed transfer to history.
   /// Skips duplicate records with the same [TransferHistoryRecord.id].
-  Future<void> addTransferHistory(TransferHistoryRecord record,
-      {String? userId}) async {
+  Future<void> addTransferHistory(TransferHistoryRecord record) async {
     if (!HiveStorage.isInitialized) return;
     final box = HiveStorage.transferHistoryBox;
-    final scope = _historyScope(userId);
+    final scope = _historyScope;
     final list = _loadTransferHistory(box, scope);
     if (list.any((r) => r.id == record.id)) return;
     list.insert(0, record);
@@ -509,18 +456,17 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   }
 
   /// Get transfer history, newest first.
-  List<TransferHistoryRecord> getTransferHistory({String? userId}) {
+  List<TransferHistoryRecord> getTransferHistory() {
     if (!HiveStorage.isInitialized) return [];
     final box = HiveStorage.transferHistoryBox;
-    return _loadTransferHistory(box, _historyScope(userId));
+    return _loadTransferHistory(box, _historyScope);
   }
 
   /// Delete a single history record.
-  Future<bool> deleteTransferHistory(String recordId,
-      {String? userId}) async {
+  Future<bool> deleteTransferHistory(String recordId) async {
     if (!HiveStorage.isInitialized) return false;
     final box = HiveStorage.transferHistoryBox;
-    final scope = _historyScope(userId);
+    final scope = _historyScope;
     final list = _loadTransferHistory(box, scope);
     final before = list.length;
     list.removeWhere((r) => r.id == recordId);
@@ -530,10 +476,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   }
 
   /// Clear all history for current device scope.
-  Future<void> clearTransferHistory({String? userId}) async {
+  Future<void> clearTransferHistory() async {
     if (!HiveStorage.isInitialized) return;
     final box = HiveStorage.transferHistoryBox;
-    await box.delete(_historyScope(userId));
+    await box.delete(_historyScope);
   }
 
   List<TransferHistoryRecord> _loadTransferHistory(
@@ -553,52 +499,20 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
   }
 
   @override
-  void setReceivePolicy(FileReceivePolicy policy, {String? bundleId}) {
+  void setReceivePolicy(FileReceivePolicy policy) {
     // Save first and then dispatch: the nearby transfer service may not have been created yet, or will be rebuilt later.
-    _receivePolicies[bundleId ?? _defaultReceivePolicyKey] = policy;
-    _fileTransferService?.setReceivePolicy(policy, bundleId: bundleId);
+    _receivePolicy = policy;
+    _fileTransferService?.setReceivePolicy(policy);
   }
 
   @override
-  FileReceivePolicy getReceivePolicy({String? bundleId}) {
-    if (bundleId != null && _receivePolicies.containsKey(bundleId)) {
-      return _receivePolicies[bundleId]!;
-    }
-    return _receivePolicies[_defaultReceivePolicyKey] ??
-        FileReceivePolicy.autoAccept;
-  }
+  FileReceivePolicy getReceivePolicy() => _receivePolicy;
 
   @override
   void setSaveDirectory(String path) {
     _saveDirectory = path;
     _fileTransferService?.saveBaseDir = path;
   }
-
-  final Map<String, PendingTransferRequest> _pendingTransferRequests = {};
-
-  @override
-  Stream<IncomingTransferEvent> get incomingTransferStream =>
-      _pendingTransferProxy.stream.map((req) {
-        if (!req.autoAccepted) {
-          _pendingTransferRequests[req.sessionId] = req;
-        }
-        _autoRecordReceiveHistory(req);
-        return IncomingTransferEvent(
-          transferId: req.sessionId,
-          fromDeviceId: req.senderDeviceId,
-          fromName: req.senderAlias,
-          sourceBundleId: req.senderBundleId ?? '',
-          targetBundleId: req.targetBundleId,
-          autoAccepted: req.autoAccepted,
-          files: req.files
-              .map((f) => ReceivedFileInfo(
-                    fileName: f.fileName,
-                    size: f.size,
-                    savedPath: '',
-                  ))
-              .toList(),
-        );
-      });
 
   /// Auto-record receive history when an incoming transfer completes.
   void _autoRecordReceiveHistory(PendingTransferRequest req) {
@@ -651,18 +565,6 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       savedDir: saveDir,
     );
     addTransferHistory(record);
-  }
-
-  @override
-  bool respondToTransfer(String transferId, bool accept) {
-    final req = _pendingTransferRequests.remove(transferId);
-    if (req == null) return false;
-    if (accept) {
-      req.accept();
-    } else {
-      req.decline();
-    }
-    return true;
   }
 
   final _serviceStatusController =
@@ -1298,7 +1200,11 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       id: isCustom ? remote.id : _generateModelHashId(legacyType, remote.id),
       name: remote.name,
       alias: remote.alias,
-      provider: ModelProvider.adapter(remote.provider),
+      // Platform Claude models must be called through the Messages protocol, so they are marked
+      // by model name; custom models keep the provider chosen by the user.
+      provider: isCustom
+          ? ModelProvider.adapter(remote.provider)
+          : ModelProvider.platformAdapter(remote.provider, remote.name),
       description: remote.description,
       parameters: '',
       paramsB: 0,

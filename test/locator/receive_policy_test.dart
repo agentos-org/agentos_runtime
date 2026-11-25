@@ -17,10 +17,6 @@ void main() {
 
   test('defaults to autoAccept when nothing was configured', () {
     expect(locator.getReceivePolicy(), FileReceivePolicy.autoAccept);
-    expect(
-      locator.getReceivePolicy(bundleId: 'com.example.app'),
-      FileReceivePolicy.autoAccept,
-    );
   });
 
   test('policy set before the nearby services exist is kept', () {
@@ -40,24 +36,6 @@ void main() {
     expect(locator.getReceivePolicy(), FileReceivePolicy.requireConfirm);
   });
 
-  test('per-bundle policy overrides the default and falls back to it', () {
-    locator.setReceivePolicy(FileReceivePolicy.requireConfirm);
-    locator.setReceivePolicy(
-      FileReceivePolicy.autoAccept,
-      bundleId: 'com.example.trusted',
-    );
-
-    expect(
-      locator.getReceivePolicy(bundleId: 'com.example.trusted'),
-      FileReceivePolicy.autoAccept,
-    );
-    expect(
-      locator.getReceivePolicy(bundleId: 'com.example.other'),
-      FileReceivePolicy.requireConfirm,
-    );
-    expect(locator.getReceivePolicy(), FileReceivePolicy.requireConfirm);
-  });
-
   test('transfer event streams exist (and can be subscribed) before start', () {
     // A subscriber gets the stream before nearby transfer starts, and the subscription stays valid after the service is rebuilt.
     final progress = locator.fileTransferProgressStream;
@@ -72,7 +50,6 @@ void main() {
       progress!.listen((_) {}),
       pending!.listen((_) {}),
       pairing!.listen((_) {}),
-      locator.incomingTransferStream.listen((_) {}),
     ];
     for (final sub in subs) {
       sub.cancel();

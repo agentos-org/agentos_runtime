@@ -67,7 +67,7 @@ class FileTransferService {
   final _pairingController =
       StreamController<PendingPairingRequest>.broadcast();
 
-  final Map<String, FileReceivePolicy> _receivePolicies = {};
+  FileReceivePolicy _receivePolicy = FileReceivePolicy.autoAccept;
   final Set<String> _allowedBundleIds = {};
 
   bool _running = false;
@@ -116,18 +116,13 @@ class FileTransferService {
       ..addAll(bundleIds);
   }
 
-  /// Set receive policy for a specific bundleId (or '_default' for fallback).
-  void setReceivePolicy(FileReceivePolicy policy, {String? bundleId}) {
-    _receivePolicies[bundleId ?? '_default'] = policy;
+  /// Set the device-wide receive policy applied to every incoming transfer.
+  void setReceivePolicy(FileReceivePolicy policy) {
+    _receivePolicy = policy;
   }
 
-  /// Get receive policy for a specific bundleId (falls back to '_default').
-  FileReceivePolicy getReceivePolicy({String? bundleId}) {
-    if (bundleId != null && _receivePolicies.containsKey(bundleId)) {
-      return _receivePolicies[bundleId]!;
-    }
-    return _receivePolicies['_default'] ?? FileReceivePolicy.autoAccept;
-  }
+  /// Get the device-wide receive policy.
+  FileReceivePolicy getReceivePolicy() => _receivePolicy;
 
   /// Start the file transfer service (receiver server + sender client).
   Future<void> start() async {
@@ -190,14 +185,13 @@ class FileTransferService {
   /// 2. Receive upload tokens for accepted files
   /// 3. POST /api/localsend/v2/upload for each file with its token
   ///
-  /// [userId] is optional; when provided, the receiver stores files
-  /// under ~/transfer/{userId}/ instead of ~/transfer/{deviceId}/.
+  /// Every transfer is device-level: the receiver handles it with its
+  /// built-in nearby transfer UI. [bundleId] only identifies the sending app
+  /// and is informational.
   Future<TransferSession> sendFiles({
     required String targetDeviceId,
     required String bundleId,
     required List<TransferFileInfo> files,
-    String? userId,
-    String? targetBundleId,
     String? targetHost,
     int? targetPort,
   }) async {
@@ -207,8 +201,6 @@ class FileTransferService {
       transferId: transferId,
       targetDeviceId: targetDeviceId,
       bundleId: bundleId,
-      userId: userId,
-      targetBundleId: targetBundleId,
       files: files,
       state: TransferState.preparing,
     );
@@ -226,7 +218,6 @@ class FileTransferService {
         deviceType: 'desktop',
         host: targetHost,
         port: targetPort ?? 53417,
-        apps: const [],
       );
     } else {
       peer = peerDiscoveryService.discoveredPeers
@@ -300,8 +291,6 @@ class FileTransferService {
           },
       },
       if (session.bundleId.isNotEmpty) 'bundleId': session.bundleId,
-      if (session.userId != null) 'userId': session.userId,
-      if (session.targetBundleId != null) 'targetBundleId': session.targetBundleId,
     });
 
     final prepareUri = Uri.parse(
@@ -672,8 +661,7 @@ class FileTransferService {
       return TransferDecision.accept;
     }
 
-    final effectivePolicy = getReceivePolicy(bundleId: request.targetBundleId);
-    switch (effectivePolicy) {
+    switch (_receivePolicy) {
       case FileReceivePolicy.autoAccept:
         _incomingController.add(PendingTransferRequest(
           sessionId: request.sessionId,
@@ -683,8 +671,6 @@ class FileTransferService {
           files: fileEntries,
           autoAccepted: true,
           senderBundleId: request.bundleId,
-          senderUserId: request.userId,
-          targetBundleId: request.targetBundleId,
         ));
         return _createReceiveSession();
 
@@ -698,8 +684,6 @@ class FileTransferService {
           files: fileEntries,
           autoAccepted: false,
           senderBundleId: request.bundleId,
-          senderUserId: request.userId,
-          targetBundleId: request.targetBundleId,
           decisionCompleter: completer,
         ));
         final decision = await completer.future.timeout(
@@ -822,9 +806,9 @@ class PendingTransferRequest {
   final String senderHost;
   final List<PendingFileEntry> files;
   final bool autoAccepted;
+
+  /// Bundle id of the sending app (self-declared by the sender, informational only).
   final String? senderBundleId;
-  final String? senderUserId;
-  final String? targetBundleId;
   final Completer<TransferDecision>? decisionCompleter;
 
   PendingTransferRequest({
@@ -835,15 +819,8 @@ class PendingTransferRequest {
     required this.files,
     this.autoAccepted = false,
     this.senderBundleId,
-    this.senderUserId,
-    this.targetBundleId,
     this.decisionCompleter,
   });
-
-  /// Whether this is an app-to-app transfer (sender has a userId or has a target app).
-  bool get isAppToApp =>
-      (senderUserId != null && senderUserId!.isNotEmpty) ||
-      (targetBundleId != null && targetBundleId!.isNotEmpty);
 
   /// Accept the transfer (call from UI when policy is prompt).
   ///

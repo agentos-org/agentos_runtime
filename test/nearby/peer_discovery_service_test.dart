@@ -23,7 +23,6 @@ List<int> _announce({
       'protocol': 'https',
       'version': '2.1',
       if (addresses != null) 'addresses': addresses,
-      'apps': <Object?>[],
     }),
   );
 }
@@ -161,6 +160,13 @@ void main() {
       expect(payload['type'], 'announce');
       expect(payload['fingerprint'], 'self-fingerprint');
       expect(payload['addresses'], [macBridge, macLan]);
+    });
+
+    test('announce payload is device-level only and carries no app list', () {
+      final payload = service.buildAnnouncePayload();
+
+      expect(payload.containsKey('apps'), isFalse);
+      expect(payload['fingerprint'], 'self-fingerprint');
     });
 
     test('没有可用地址时省略 addresses，保持与旧版本一致', () {

@@ -11,8 +11,8 @@ import 'package:logging/logging.dart';
 /// Uses a custom port (53417) to avoid conflicts with standard LocalSend
 /// installations. Only discovers other AgentOS instances.
 ///
-/// Supports per-app registration: registered apps are included in the
-/// multicast announcement so that peers can display each app on each device.
+/// Discovery is device-level only: every announcement describes the device
+/// (alias, avatar, model, type, addresses) and no per-app information.
 ///
 /// Employs a multi-layered health mechanism to survive OS-level multicast
 /// state corruption caused by sleep/wake, DHCP renewal, or interface changes:
@@ -76,7 +76,6 @@ class PeerDiscoveryService {
   String _deviceDisplayName;
   UserProfile? _userProfile;
 
-  final Map<String, DiscoveryRegistration> _registeredApps = {};
   final Map<String, _DiscoveredPeer> _peers = {};
   final _peerEventController = StreamController<PeerDeviceEvent>.broadcast();
 
@@ -121,41 +120,9 @@ class PeerDiscoveryService {
 
   Stream<PeerDeviceEvent> get peerEventStream => _peerEventController.stream;
 
-  List<DiscoveryRegistration> get registeredApps =>
-      _registeredApps.values.toList();
-
-  void registerApp(DiscoveryRegistration registration) {
-    _registeredApps[registration.bundleId] = registration;
-    _logger.info('App registered for discovery: ${registration.bundleId}');
-    if (_running) _announce();
-  }
-
-  void unregisterApp(String bundleId) {
-    _registeredApps.remove(bundleId);
-    _logger.info('App unregistered from discovery: $bundleId');
-    if (_running) _announce();
-  }
-
   void updateLocalProfile(UserProfile? profile) {
     _userProfile = profile;
-    _refreshRegisteredAppsProfile(profile);
     if (_running) _announce();
-  }
-
-  void _refreshRegisteredAppsProfile(UserProfile? profile) {
-    final updatedEntries = <String, DiscoveryRegistration>{};
-    for (final entry in _registeredApps.entries) {
-      final reg = entry.value;
-      updatedEntries[entry.key] = DiscoveryRegistration(
-        bundleId: reg.bundleId,
-        userId: reg.userId,
-        username: profile?.name ?? reg.username,
-        appName: reg.appName,
-        avatarUrl: profile?.avatarUrl ?? reg.avatarUrl,
-        receivePolicy: reg.receivePolicy,
-      );
-    }
-    _registeredApps.addAll(updatedEntries);
   }
 
   void updateDeviceName(String name) {
@@ -589,14 +556,6 @@ class PeerDiscoveryService {
 
   /// The JSON body of this device's multicast announcement.
   Map<String, dynamic> buildAnnouncePayload() {
-    final appsPayload = _registeredApps.values.map((r) => {
-      'bundleId': r.bundleId,
-      if (r.userId != null) 'userId': r.userId,
-      if (r.username != null) 'username': r.username,
-      if (r.appName != null) 'appName': r.appName,
-      if (r.avatarUrl != null) 'avatarUrl': r.avatarUrl,
-    }).toList();
-
     final effectiveDisplayName = _deviceDisplayName.isNotEmpty
         ? _deviceDisplayName
         : Platform.localHostname;
@@ -614,7 +573,6 @@ class PeerDiscoveryService {
       if (_userProfile?.avatarUrl != null)
         'avatarUrl': _userProfile!.avatarUrl,
       if (addresses.isNotEmpty) 'addresses': addresses,
-      'apps': appsPayload,
     };
   }
 
@@ -716,15 +674,6 @@ class PeerDiscoveryService {
       final deviceType = message['deviceType'] as String? ?? 'desktop';
       final port = message['port'] as int? ?? multicastPort;
 
-      final rawApps = message['apps'] as List?;
-      final apps = rawApps
-          ?.map((a) {
-            if (a is! Map<String, dynamic>) return null;
-            return PeerApp.fromJson(a);
-          })
-          .whereType<PeerApp>()
-          .toList() ?? const <PeerApp>[];
-
       final device = PeerDevice(
         deviceId: fingerprint,
         name: alias.isNotEmpty ? alias : 'Unknown',
@@ -733,7 +682,6 @@ class PeerDiscoveryService {
         deviceType: deviceType,
         host: sourceAddress,
         port: port,
-        apps: apps,
       );
 
       final existing = _peers[fingerprint];
@@ -743,7 +691,7 @@ class PeerDiscoveryService {
           type: PeerDeviceEventType.joined,
           device: device,
         ));
-        _logger.info('Peer joined: ${device.name} (${device.host}) with ${apps.length} app(s)');
+        _logger.info('Peer joined: ${device.name} (${device.host})');
       } else {
         existing.device = device;
         existing.lastSeen = DateTime.now();
