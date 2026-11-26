@@ -51,7 +51,6 @@ export 'src/supervisor/process_registry.dart';
 export 'src/supervisor/services/agent_server_service.dart';
 export 'src/supervisor/services/harness_server_service.dart';
 export 'src/supervisor/services/opentool_daemon_service.dart';
-export 'src/supervisor/services/embedding_service.dart';
 export 'src/supervisor/services/llama_service.dart';
 export 'src/supervisor/services/whisper_service.dart';
 export 'src/supervisor/services/tts_service.dart';

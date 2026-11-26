@@ -34,7 +34,7 @@ It pushes the service orchestration, API Gateway, data migration, and model busi
 │  │ :8888      │  │visor         │  │                          │ │
 │  │ ├ Kernel   │  │ ├ agentServer│  │ ├ catalog + download/imp │ │
 │  │ ├ HTTP     │  │ ├ opentool   │  │ ├ compatibility eval     │ │
-│  │ └ locator  │  │ ├ embedding  │  │ └ auto-run               │ │
+│  │ └ locator  │  │ ├ harness    │  │ └ auto-run               │ │
 │  └────────────┘  │ ├ llama      │  └──────────────────────────┘ │
 │                  │ ├ whisper    │                              │
 │                  │ └ tts        │                              │
@@ -137,7 +137,7 @@ await runtime.stop();
 | 0 | Data migration (initializes Hive internally) | `runMigrations` |
 | 1 | Cleanup leftover / orphaned processes | `cleanupOrphanedProcesses` |
 | 2 | Initialize the API Gateway (boots the Kernel) | `gatewayPort` / `gatewayExposeLan` |
-| 3 | Start managed services (Gateway + HarnessKit + backend services) | `startHarness` / `startEmbeddings` |
+| 3 | Start managed services (Gateway + HarnessKit + backend services) | `startHarness` |
 | 4 | Load the remote-model cache | — |
 | 5 | Model auto-run (optional) | `autoRunModels` |
 
@@ -148,7 +148,6 @@ await runtime.stop();
 | `gatewayPort` | `8888` | Gateway listening port |
 | `gatewayExposeLan` | `true` | Expose to the LAN (`false` listens on `127.0.0.1` only) |
 | `startHarness` | `true` | Start the host-managed HarnessKit service |
-| `startEmbeddings` | `null` | Start embeddings; `null` decides by profile (desktop on, embedded off) |
 | `runMigrations` | `true` | Run versioned data migration on startup |
 | `cleanupOrphanedProcesses` | `true` | Clean up orphaned processes on startup |
 | `autoRunModels` | `false` | Auto-run models after startup (on desktop handled by ModelManagerController) |
@@ -161,7 +160,7 @@ await runtime.stop();
 | **Host abstraction** | `RuntimeHost` / `RuntimeEnv` | The single platform-difference interface; `RuntimeEnv` is the global environment access point |
 | **Gateway** | `GatewayHost` | In-process shelf server, Kernel boot, syncing service/app/model changes to the Kernel |
 | **Service orchestration** | `ServiceSupervisor` | Unified lifecycle management for background services (the former desktop DaemonManager) |
-| **Managed services** | `AgentServerService` / `OpentoolDaemonService` / `EmbeddingService` / `LlamaService` / `WhisperService` / `TtsService` | Start/stop and status of external service subprocesses |
+| **Managed services** | `AgentServerService` / `OpentoolDaemonService` / `LlamaService` / `WhisperService` / `TtsService` | Start/stop and status of external service subprocesses |
 | **Service locator** | `RuntimeServiceLocator` | Implements `AgentOSServiceLocator`, exposing ports/status/models/apps/nearby to the Kernel |
 | **App catalog** | `AppCatalogProvider` / `EmptyAppCatalog` | Source of third-party app metadata; embedded uses the empty impl to exclude third-party apps |
 | **Nearby** | `PeerDiscoveryService` / `FileTransferService` / `TlsCertificateManager` / `TransferHttpServer` | Device discovery via mDNS/TLS, secure file transfer with confirmation, TLS certificate management (uses `basic_utils`), transfer HTTP server |
@@ -179,7 +178,6 @@ await runtime.stop();
 2. **Agent Server** (liteagent server)
 3. **OpenTool Daemon**
 4. **HarnessKit** (one host-managed process and runtime shared by the built-in Harness and AppKit-registered Apps)
-5. **Embedding service** (started asynchronously; non-core dependency; can be disabled by profile)
 
 Local model services started on demand (`llama` / `whisper` / `tts`) are driven by `ModelStore` and reclaimed uniformly on shutdown.
 

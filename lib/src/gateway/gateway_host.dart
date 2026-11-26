@@ -345,9 +345,6 @@ class GatewayHost {
           _logger.warning('$message: $error', error, stackTrace);
         },
       );
-      ModelStore.instance.kernelServicesSync = (source) {
-        return syncServicesToKernelAndWait(source: source);
-      };
 
       // Subscribe to app list changes and update the kernel in real time
       _subscribeAppChanges(bootstrapResult);
@@ -409,7 +406,6 @@ class GatewayHost {
 
   /// Stop the gateway server
   Future<void> stop() async {
-    ModelStore.instance.kernelServicesSync = null;
     // AppKit hijacks SSE sockets, so closing HttpServer alone cannot close
     // them. Retire this gateway's subscriptions before dropping the server.
     try {

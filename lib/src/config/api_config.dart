@@ -48,16 +48,10 @@ class ApiConfig {
   /// Decision model (llama.cpp `/v1/systemone`) service path
   static const String modelDecisionPath = api.ApiConfig.modelDecisionPath;
 
-  // ============ Embedding service ports ============
-
-  /// Default port of the embedding service
-  static const int defaultEmbeddingPort = 9537;
+  // ============ Service ports ============
 
   /// Default port of the Harness sidecar
   static const int defaultHarnessPort = api.ApiConfig.defaultHarnessPort;
-
-  /// Default port of the Chroma vector database
-  static const int defaultChromaPort = 8000;
 
   // ============ Utility methods ============
 

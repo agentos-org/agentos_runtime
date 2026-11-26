@@ -23,7 +23,6 @@ import '../nearby/tls_certificate_manager.dart';
 import '../storage/hive_storage.dart';
 import '../storage/model_records.dart';
 import '../supervisor/services/agent_server_service.dart';
-import '../supervisor/services/embedding_service.dart';
 import '../supervisor/services/llama_service.dart';
 import '../supervisor/services/opentool_daemon_service.dart';
 import '../supervisor/services/tts_service.dart';
@@ -599,25 +598,6 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     );
 
     _serviceStatusSubs.add(
-      EmbeddingService.instance.statusStream.listen((status) {
-        final event = ServiceStatusEvent(
-          serviceKey: ApiConfig.serviceEmbeddings,
-          state: _mapEmbeddingServiceState(status.state),
-          port: status.embeddingPort,
-          message: status.message,
-        );
-        _logger.info(
-          'RuntimeServiceLocator forwarding embeddings status: '
-          'state=${status.state.name}, '
-          'message=${status.message}, '
-          'serviceEvent=$event, '
-          'embeddingIsRunning=${EmbeddingService.instance.isRunning}',
-        );
-        _serviceStatusController.add(event);
-      }),
-    );
-
-    _serviceStatusSubs.add(
       LlamaService.instance.statusStream.listen((status) {
         _serviceStatusController.add(ServiceStatusEvent(
           serviceKey: _llamaModelTypeToServiceKey(status.modelType)
@@ -673,15 +653,6 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       case OpentoolDaemonState.starting: return ServiceState.starting;
       case OpentoolDaemonState.running:  return ServiceState.running;
       case OpentoolDaemonState.error:    return ServiceState.error;
-    }
-  }
-
-  static ServiceState _mapEmbeddingServiceState(EmbeddingServiceState s) {
-    switch (s) {
-      case EmbeddingServiceState.stopped:  return ServiceState.stopped;
-      case EmbeddingServiceState.starting: return ServiceState.starting;
-      case EmbeddingServiceState.running:  return ServiceState.running;
-      case EmbeddingServiceState.error:    return ServiceState.error;
     }
   }
 
@@ -778,12 +749,6 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
 
       case ApiConfig.serviceOpentool:
         return OpentoolDaemonService.defaultPort;
-
-      case ApiConfig.serviceEmbeddings:
-        if (EmbeddingService.instance.isRunning) {
-          return EmbeddingService.instance.embeddingPort;
-        }
-        return null;
 
       case ApiConfig.serviceLlmAsr:
         if (WhisperService.instance.isRunning) {

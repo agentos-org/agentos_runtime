@@ -26,7 +26,7 @@ import 'supervisor/service_supervisor.dart';
 /// - data migration and storage initialization
 /// - orphan process cleanup
 /// - Kernel bootstrap and API Gateway hosting
-/// - managed service orchestration (liteagent / opentool / embeddings / llama / whisper / tts)
+/// - managed service orchestration (liteagent / opentool / harness / llama / whisper / tts)
 /// - model business facade (ModelStore)
 ///
 /// Typical usage (embedding):
@@ -156,7 +156,6 @@ class AgentOSRuntime {
     // 3. start the daemon services (Gateway + backend services)
     _emit(RuntimeEventType.bootProgress, '启动守护服务');
     final ok = await services.initialize(
-      startEmbeddings: config.startEmbeddings,
       startHarness: config.startHarness,
       harnessPort: config.harnessPort,
       harnessNodeBin: config.harnessNodeBin,

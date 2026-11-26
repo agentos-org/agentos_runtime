@@ -3,11 +3,9 @@ import 'dart:async';
 import 'package:logging/logging.dart';
 
 import '../gateway/gateway_host.dart';
-import '../host/runtime_host.dart';
 import '../logging/app_logger.dart';
 import 'process_registry.dart';
 import 'services/agent_server_service.dart';
-import 'services/embedding_service.dart';
 import 'services/harness_server_service.dart';
 import 'services/llama_service.dart';
 import 'services/opentool_daemon_service.dart';
@@ -36,9 +34,6 @@ class ServiceSupervisor {
   /// OpenTool Daemon instance
   OpentoolDaemonService get opentoolDaemon => OpentoolDaemonService.instance;
 
-  /// Embedding service instance
-  EmbeddingService get embeddingService => EmbeddingService.instance;
-
   /// API Gateway instance
   GatewayHost get gateway => GatewayHost.instance;
 
@@ -57,18 +52,13 @@ class ServiceSupervisor {
   /// Initialize all daemon services
   ///
   /// Returns true when all succeed, and false when startup failed because the Gateway port is occupied.
-  /// When [startEmbeddings] is false, embeddings is not started (can be turned off in the embedded low-resource profile).
   Future<bool> initialize({
-    bool? startEmbeddings,
     bool startHarness = true,
     int? harnessPort,
     String? harnessNodeBin,
     String? harnessAdminApiUrl,
   }) async {
     if (_initialized) return true;
-
-    final embeddingsEnabled =
-        startEmbeddings ?? (RuntimeEnv.profile != RuntimeProfile.embedded);
 
     // 1. start the API Gateway
     final gatewayStarted = await gateway.start();
@@ -108,18 +98,6 @@ class ServiceSupervisor {
           });
     }
 
-    // 5. start the Embedding service asynchronously (does not block the main program, since it starts slowly and is not a core dependency)
-    if (embeddingsEnabled) {
-      // ignore: unawaited_futures
-      embeddingService.startService().then((result) {
-        if (!result.success) {
-          _logger.warning('Embedding 服务启动失败: ${result.error}');
-        }
-      });
-    } else {
-      _logger.info('按运行档位配置跳过 Embedding 服务启动');
-    }
-
     _initialized = true;
     return true;
   }
@@ -136,7 +114,6 @@ class ServiceSupervisor {
     await ttsService.stopServer();
 
     // 3. stop the backend services
-    await embeddingService.stopService();
     await harnessServer.stopServer();
     await opentoolDaemon.stopDaemon();
     await agentServer.stopServer();
@@ -147,7 +124,6 @@ class ServiceSupervisor {
   /// Release resources
   Future<void> dispose() async {
     await gateway.dispose();
-    embeddingService.dispose();
     await harnessServer.dispose();
     await opentoolDaemon.dispose();
     agentServer.dispose();

@@ -50,7 +50,6 @@ class AppLogger {
   static Logger get modelManager => getLogger('ModelManager');
 
   // Service module - main Logger (service management logic: start/stop, health checks, etc.)
-  static Logger get embeddingService => getLogger('EmbeddingService');
   static Logger get agentServer => getLogger('AgentServer');
   static Logger get opentoolDaemon => getLogger('OpentoolDaemon');
   static Logger get harnessServer => getLogger('HarnessServer');
@@ -89,10 +88,6 @@ class AppLogger {
     LogModuleInfo(name: 'ModelManager', group: LogModuleGroup.aiModel),
 
     // Backend services
-    LogModuleInfo(
-      name: 'EmbeddingService',
-      group: LogModuleGroup.backendService,
-    ),
     LogModuleInfo(name: 'AgentServer', group: LogModuleGroup.backendService),
     LogModuleInfo(name: 'OpentoolDaemon', group: LogModuleGroup.backendService),
     LogModuleInfo(name: 'HarnessServer', group: LogModuleGroup.backendService),

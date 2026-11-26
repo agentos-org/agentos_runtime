@@ -8,9 +8,6 @@ class RuntimeConfig {
   /// Whether the Gateway is open to the LAN (when false it only listens on 127.0.0.1)
   final bool gatewayExposeLan;
 
-  /// Whether to start the embeddings service (when null it is decided by the run profile: desktop starts it, embedded does not)
-  final bool? startEmbeddings;
-
   /// Whether to start the host-managed HarnessKit service.
   ///
   /// Started with AgentOS Runtime by default; the App itself does not need to start the Harness HTTP service.
@@ -47,7 +44,6 @@ class RuntimeConfig {
   const RuntimeConfig({
     this.gatewayPort = ApiConfig.defaultPort,
     this.gatewayExposeLan = true,
-    this.startEmbeddings,
     this.startHarness = true,
     this.harnessPort = ApiConfig.defaultHarnessPort,
     this.harnessNodeBin,

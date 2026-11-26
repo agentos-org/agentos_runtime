@@ -34,7 +34,7 @@
 │  │ :8888      │  │visor (编排器) │  │                          │ │
 │  │ ├ Kernel   │  │ ├ agentServer│  │ ├ 内置清单 + 下载/导入    │ │
 │  │ ├ HTTP     │  │ ├ opentool   │  │ ├ 兼容性评估              │ │
-│  │ └ 服务定位器│  │ ├ embedding  │  │ └ 自动运行                │ │
+│  │ └ 服务定位器│  │ ├ harness    │  │ └ 自动运行                │ │
 │  └────────────┘  │ ├ llama      │  └──────────────────────────┘ │
 │                  │ ├ whisper    │                              │
 │                  │ └ tts        │                              │
@@ -136,7 +136,7 @@ await runtime.stop();
 | 0 | 数据迁移（内部完成 Hive 初始化） | `runMigrations` |
 | 1 | 清理残留 / 孤儿进程 | `cleanupOrphanedProcesses` |
 | 2 | 初始化 API Gateway（随之引导 Kernel） | `gatewayPort` / `gatewayExposeLan` |
-| 3 | 启动受管服务（Gateway + HarnessKit + 后端服务） | `startHarness` / `startEmbeddings` |
+| 3 | 启动受管服务（Gateway + HarnessKit + 后端服务） | `startHarness` |
 | 4 | 加载远端模型缓存 | — |
 | 5 | 模型自动运行（可选） | `autoRunModels` |
 
@@ -163,7 +163,6 @@ Harness 引擎是宿主级共享状态。所有 App 均可查询当前引擎；�
 | `gatewayPort` | `8888` | Gateway 监听端口 |
 | `gatewayExposeLan` | `true` | 是否对局域网开放（`false` 仅监听 `127.0.0.1`） |
 | `startHarness` | `true` | 是否启动宿主托管的 HarnessKit 服务 |
-| `startEmbeddings` | `null` | 是否启动 embeddings；`null` 时按档位决定（desktop 启动，embedded 不启动） |
 | `runMigrations` | `true` | 启动时是否执行版本数据迁移 |
 | `cleanupOrphanedProcesses` | `true` | 启动时是否清理孤儿进程 |
 | `autoRunModels` | `false` | 启动后是否执行模型自动运行（desktop 由 ModelManagerController 负责） |
@@ -176,7 +175,7 @@ Harness 引擎是宿主级共享状态。所有 App 均可查询当前引擎；�
 | **宿主抽象** | `RuntimeHost` / `RuntimeEnv` | 唯一的平台差异接口；`RuntimeEnv` 为全局环境访问点 |
 | **Gateway** | `GatewayHost` | in-process shelf server、Kernel 引导、服务/应用/模型变更向 Kernel 同步 |
 | **服务编排** | `ServiceSupervisor` | 统一管理后台服务生命周期（原桌面 DaemonManager 下沉） |
-| **受管服务** | `AgentServerService` / `OpentoolDaemonService` / `EmbeddingService` / `LlamaService` / `WhisperService` / `TtsService` | 各外部服务子进程的启停与状态 |
+| **受管服务** | `AgentServerService` / `OpentoolDaemonService` / `LlamaService` / `WhisperService` / `TtsService` | 各外部服务子进程的启停与状态 |
 | **服务定位器** | `RuntimeServiceLocator` | 实现 `AgentOSServiceLocator`，向 Kernel 暴露端口/状态/模型/应用/附近设备 |
 | **应用目录** | `AppCatalogProvider` / `EmptyAppCatalog` | 第三方应用元数据来源；嵌入式用空实现排除第三方应用 |
 | **附近** | `PeerDiscoveryService` / `FileTransferService` / `TlsCertificateManager` / `TransferHttpServer` | 通过 mDNS/TLS 发现设备、带确认的安全文件传输、TLS 证书管理（使用 `basic_utils`）、传输 HTTP 服务器 |
@@ -193,7 +192,7 @@ Harness 引擎是宿主级共享状态。所有 App 均可查询当前引擎；�
 1. **API Gateway**（`GatewayHost`）—— 启动失败（端口占用）即整体失败
 2. **Agent Server**（liteagent server）
 3. **OpenTool Daemon**
-4. **Embedding 服务**（异步启动，非核心依赖，可按档位关闭）
+4. **HarnessKit**（宿主托管的单一进程，由内置 Harness 与 AppKit 注册的 App 共用）
 
 用户按需启动的本地模型服务（`llama` / `whisper` / `tts`）由 `ModelStore` 驱动，在关闭时统一回收。
 
