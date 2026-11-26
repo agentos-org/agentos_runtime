@@ -274,9 +274,10 @@ class ModelStore {
       contextSize: m.contextSize,
       maxOutputTokens: m.maxOutputTokens,
       isDisabled: !m.isDisabled,
-      benefitCardId: m.benefitCardId,
-      benefitCardName: m.benefitCardName,
       billingType: m.billingType,
+      cardName: m.cardName,
+      planNameZh: m.planNameZh,
+      planNameEn: m.planNameEn,
     );
     _customRemoteModels = list;
     await _persistCustomRemoteModels();

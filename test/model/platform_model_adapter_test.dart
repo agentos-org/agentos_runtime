@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:agentos_api/agentos_api.dart' show LlmModelBillingType;
 import 'package:agentos_runtime/src/locator/runtime_service_locator.dart';
 import 'package:agentos_runtime/src/model/model_repository.dart';
 import 'package:agentos_runtime/src/model/model_store.dart';
@@ -81,8 +82,8 @@ void main() {
           name: 'claude-sonnet-5',
           provider: 'openai_compatible',
           baseUrl: 'https://platform.example/v1',
-          benefitCardId: 'card-1',
-          benefitCardName: 'Card',
+          billingType: LlmModelBillingType.benefitCard,
+          cardName: 'Card',
           capabilities: ModelCapabilities(stream: true, toolCall: true),
         ),
       ], persist: false);

@@ -1098,7 +1098,13 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
 
     // Append remote models (platform + custom), sourced from ModelStore (Hive persistence + host sync)
     final store = ModelStore.instance;
-    for (final remote in store.platformRemoteModels.where((m) => !m.isDisabled)) {
+    // System models come in the default billing order (free, in plan, pay as you go, then the benefit cards);
+    // models of one billing type keep the order of the server.
+    final platformModels = sortByBillingType(
+      store.platformRemoteModels.where((m) => !m.isDisabled),
+      (m) => m.billingType,
+    );
+    for (final remote in platformModels) {
       modelList.add(_remoteRecordToLlmModelInfo(remote, isCustom: false));
     }
     for (final remote in store.customRemoteModels.where((m) => !m.isDisabled)) {
@@ -1185,13 +1191,12 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       baseUrl: remote.baseUrl,
       apiKey: remote.apiKey,
       isCustom: isCustom,
-      // A benefit card model stays a platform model (same `source`, plain name / alias); the flat fields
-      // tell which card it belongs to.
-      isBenefitCard: remote.isBenefitCard,
-      benefitCardId: remote.isBenefitCard ? remote.benefitCardId?.trim() : null,
-      benefitCardName: remote.isBenefitCard ? remote.benefitCardName?.trim() : null,
-      // Billing type is for system models only; a benefit card model is billed through its card.
-      billingType: remote.isBenefitCard || isCustom ? null : remote.billingType,
+      // The billing fields are the server's own and for system models only. A benefit card model stays a
+      // platform model (same `source`, plain name / alias); `cardName` tells which card it belongs to.
+      billingType: isCustom ? null : remote.billingType,
+      cardName: isCustom ? null : remote.cardName?.trim(),
+      planNameZh: isCustom ? null : remote.planNameZh?.trim(),
+      planNameEn: isCustom ? null : remote.planNameEn?.trim(),
       task: remote.task.name,
       inputModalities: _modalityValues(remote.inputModalities),
       outputModalities: _modalityValues(remote.outputModalities),

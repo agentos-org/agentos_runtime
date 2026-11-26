@@ -333,14 +333,22 @@ void main() {
       expect(toggled.maxOutputTokens, 1024);
     });
 
-    test('自定义模型切换禁用状态后保留权益卡字段', () async {
+    test('自定义模型切换禁用状态后保留计费字段', () async {
       await ModelStore.instance.setCustomRemoteModels(const [
         RemoteModelRecord(
           id: 'custom-card',
           name: 'custom-card-model',
           baseUrl: 'http://127.0.0.1:3',
-          benefitCardId: 'card-x',
-          benefitCardName: 'Card X',
+          billingType: LlmModelBillingType.benefitCard,
+          cardName: 'Card X',
+        ),
+        RemoteModelRecord(
+          id: 'custom-plan',
+          name: 'custom-plan-model',
+          baseUrl: 'http://127.0.0.1:3',
+          billingType: LlmModelBillingType.inPlan,
+          planNameZh: '专业版',
+          planNameEn: 'Pro',
         ),
       ]);
 
@@ -350,57 +358,77 @@ void main() {
         ),
         isTrue,
       );
-      final toggled = ModelStore.instance.customRemoteModels.single;
-      expect(toggled.benefitCardId, 'card-x');
-      expect(toggled.benefitCardName, 'Card X');
+      expect(
+        await ModelStore.instance.toggleCustomRemoteModelDisabled(
+          'custom-plan',
+        ),
+        isTrue,
+      );
+      final toggled = {
+        for (final m in ModelStore.instance.customRemoteModels) m.id: m,
+      };
+      expect(toggled['custom-card']!.billingType, LlmModelBillingType.benefitCard);
+      expect(toggled['custom-card']!.cardName, 'Card X');
+      expect(toggled['custom-plan']!.billingType, LlmModelBillingType.inPlan);
+      expect(toggled['custom-plan']!.planNameZh, '专业版');
+      expect(toggled['custom-plan']!.planNameEn, 'Pro');
     });
 
-    test('权益卡模型仍是 platform，名称与别名保持原样，并平铺权益卡字段', () async {
+    test('权益卡模型仍是 platform，名称与别名保持原样，并平铺服务端计费字段', () async {
       await ModelStore.instance.setPlatformRemoteModels(const [
         RemoteModelRecord(
-          id: 'bc_1',
+          id: 'card-binding',
           name: 'gpt-x',
           alias: 'gpt',
           baseUrl: 'http://127.0.0.1:2',
-          benefitCardId: 'card-a',
-          benefitCardName: 'Card A',
+          billingType: LlmModelBillingType.benefitCard,
+          cardName: 'Card A',
         ),
         RemoteModelRecord(
-          id: 'subscription:gpt',
+          id: 'plan-binding',
           name: 'gpt-x',
           alias: 'gpt',
           baseUrl: 'http://127.0.0.1:2',
+          billingType: LlmModelBillingType.inPlan,
+          planNameZh: '专业版',
+          planNameEn: 'Pro',
         ),
       ], persist: false);
 
       final models = await locator.getLlmModelList();
-      final card = models.singleWhere((m) => m.isBenefitCard);
-      final plan = models.singleWhere((m) => !m.isBenefitCard && m.name == 'gpt-x');
+      final card = models.singleWhere(
+        (m) => m.billingType == LlmModelBillingType.benefitCard,
+      );
+      final plan = models.singleWhere(
+        (m) => m.billingType == LlmModelBillingType.inPlan,
+      );
 
       expect(card.source, LlmModelSource.platform);
       expect(card.name, 'gpt-x');
       expect(card.alias, 'gpt');
-      expect(card.benefitCardId, 'card-a');
-      expect(card.benefitCardName, 'Card A');
-      expect(card.toJson()['isBenefitCard'], isTrue);
-      expect(card.toJson()['benefitCardId'], 'card-a');
-      expect(card.toJson()['benefitCardName'], 'Card A');
+      expect(card.cardName, 'Card A');
+      expect(card.toJson()['billingType'], 'benefit card');
+      expect(card.toJson()['cardName'], 'Card A');
+      expect(card.toJson().containsKey('isBenefitCard'), isFalse);
+      expect(card.toJson().containsKey('benefitCardId'), isFalse);
 
-      // The plan model is listed as before, without any card field.
+      // The plan model carries its plan names and no card name.
       expect(plan.source, LlmModelSource.platform);
       expect(plan.alias, 'gpt');
-      expect(plan.benefitCardId, isNull);
-      expect(plan.benefitCardName, isNull);
-      expect(plan.toJson().containsKey('isBenefitCard'), isFalse);
+      expect(plan.cardName, isNull);
+      expect(plan.toJson()['billingType'], 'in plan');
+      expect(plan.toJson()['planNameZh'], '专业版');
+      expect(plan.toJson()['planNameEn'], 'Pro');
+      expect(plan.toJson().containsKey('cardName'), isFalse);
 
-      // Same plain name twice, told apart by the id and the card fields.
+      // Same plain name twice, told apart by the id and the billing fields.
       expect(card.id, isNot(plan.id));
     });
 
-    test('权益卡字段不改变模型 id，存储记录保持原样', () async {
+    test('计费字段不改变模型 id，存储记录保持原样', () async {
       await ModelStore.instance.setPlatformRemoteModels(const [
         RemoteModelRecord(
-          id: 'bc_1',
+          id: 'binding-1',
           name: 'gpt-x',
           baseUrl: 'http://127.0.0.1:2',
         ),
@@ -410,87 +438,70 @@ void main() {
 
       await ModelStore.instance.setPlatformRemoteModels(const [
         RemoteModelRecord(
-          id: 'bc_1',
+          id: 'binding-1',
           name: 'gpt-x',
           baseUrl: 'http://127.0.0.1:2',
-          benefitCardId: 'card-a',
-          benefitCardName: 'Card A',
+          billingType: LlmModelBillingType.benefitCard,
+          cardName: 'Card A',
         ),
       ], persist: false);
       final withCard = (await locator.getLlmModelList())
           .singleWhere((m) => m.name == 'gpt-x');
 
       expect(withCard.id, withoutCard.id);
-      expect(withCard.isBenefitCard, isTrue);
-      expect(withoutCard.isBenefitCard, isFalse);
+      expect(withCard.billingType, LlmModelBillingType.benefitCard);
+      expect(withoutCard.billingType, isNull);
 
       final stored = ModelStore.instance.platformRemoteModels.single;
       expect(stored.name, 'gpt-x');
-      expect(stored.benefitCardId, 'card-a');
+      expect(stored.cardName, 'Card A');
     });
 
-    test('卡 id 为空白时不算权益卡模型，也不下发任何权益卡字段', () async {
+    test('卡名为空白时不下发 cardName', () async {
       await ModelStore.instance.setPlatformRemoteModels(const [
         RemoteModelRecord(
           id: 'blank-card',
           name: 'blank-card-model',
           baseUrl: 'http://127.0.0.1:2',
-          benefitCardId: '   ',
-          benefitCardName: 'Orphan name',
+          billingType: LlmModelBillingType.benefitCard,
+          cardName: '   ',
         ),
       ], persist: false);
 
       final model = (await locator.getLlmModelList())
           .singleWhere((m) => m.name == 'blank-card-model');
 
-      expect(model.isBenefitCard, isFalse);
-      expect(model.benefitCardId, isNull);
-      expect(model.benefitCardName, isNull);
-      expect(model.toJson().containsKey('benefitCardName'), isFalse);
+      expect(model.toJson()['billingType'], 'benefit card');
+      expect(model.toJson().containsKey('cardName'), isFalse);
     });
 
-    test('RemoteModelRecord.isBenefitCard 只取决于卡 id', () {
-      expect(const RemoteModelRecord(id: 'c', name: 'n').isBenefitCard, isFalse);
-      expect(
-        const RemoteModelRecord(id: 'c', name: 'n', benefitCardName: 'Only name')
-            .isBenefitCard,
-        isFalse,
-      );
-      expect(
-        const RemoteModelRecord(id: 'c', name: 'n', benefitCardId: 'x')
-            .isBenefitCard,
-        isTrue,
-      );
-    });
-
-    test('系统模型下发 billingType，权益卡模型不带 billingType', () async {
+    test('系统模型下发服务端的 billingType 取值', () async {
       await ModelStore.instance.setPlatformRemoteModels(const [
         RemoteModelRecord(
-          id: 'subscription:free-model',
+          id: 'free-binding',
           name: 'free-model',
           baseUrl: 'http://127.0.0.1:2',
           billingType: LlmModelBillingType.free,
+          planNameEn: 'Free',
         ),
         RemoteModelRecord(
-          id: 'subscription:plan-model',
+          id: 'plan-binding',
           name: 'plan-model',
           baseUrl: 'http://127.0.0.1:2',
-          billingType: LlmModelBillingType.plan,
+          billingType: LlmModelBillingType.inPlan,
         ),
         RemoteModelRecord(
-          id: 'bc_payg',
+          id: 'payg-binding',
           name: 'payg-model',
           baseUrl: 'http://127.0.0.1:2',
           billingType: LlmModelBillingType.payAsYouGo,
         ),
         RemoteModelRecord(
-          id: 'bc_card',
+          id: 'card-binding',
           name: 'card-model',
           baseUrl: 'http://127.0.0.1:2',
-          benefitCardId: 'card-a',
-          benefitCardName: 'Card A',
-          // Stale value: a benefit card model is billed through its card.
-          billingType: LlmModelBillingType.payAsYouGo,
+          billingType: LlmModelBillingType.benefitCard,
+          cardName: 'Card A',
         ),
         RemoteModelRecord(
           id: 'unknown-billing',
@@ -505,24 +516,112 @@ void main() {
 
       expect(models['free-model']!.billingType, LlmModelBillingType.free);
       expect(models['free-model']!.toJson()['billingType'], 'free');
-      expect(models['plan-model']!.toJson()['billingType'], 'plan');
-      expect(models['payg-model']!.toJson()['billingType'], 'payAsYouGo');
-
-      expect(models['card-model']!.isBenefitCard, isTrue);
-      expect(models['card-model']!.billingType, isNull);
-      expect(models['card-model']!.toJson().containsKey('billingType'), isFalse);
+      expect(models['free-model']!.toJson()['planNameEn'], 'Free');
+      expect(models['plan-model']!.toJson()['billingType'], 'in plan');
+      expect(models['payg-model']!.toJson()['billingType'], 'pay as you go');
+      expect(models['card-model']!.toJson()['billingType'], 'benefit card');
+      expect(models['card-model']!.toJson()['cardName'], 'Card A');
 
       expect(models['unknown-model']!.billingType, isNull);
-      expect(models['unknown-model']!.toJson().containsKey('billingType'), isFalse);
+      for (final key in ['billingType', 'cardName', 'planNameZh', 'planNameEn']) {
+        expect(models['unknown-model']!.toJson().containsKey(key), isFalse, reason: key);
+      }
     });
 
-    test('自定义模型即使记录里有 billingType 也不下发', () async {
+    RemoteModelRecord record(
+      String name, {
+      LlmModelBillingType? billingType,
+      String? cardName,
+      bool isDisabled = false,
+    }) => RemoteModelRecord(
+      id: '$name-binding',
+      name: name,
+      baseUrl: 'http://127.0.0.1:2',
+      billingType: billingType,
+      cardName: cardName,
+      isDisabled: isDisabled,
+    );
+
+    List<String> platformNames(List<LlmModelInfo> models) => [
+      for (final m in models)
+        if (m.source == LlmModelSource.platform) m.name,
+    ];
+
+    test('系统模型按 free、in plan、pay as you go、未知、benefit card 的默认顺序列出', () async {
+      await ModelStore.instance.setPlatformRemoteModels([
+        record('payg-1', billingType: LlmModelBillingType.payAsYouGo),
+        record('card-1', billingType: LlmModelBillingType.benefitCard, cardName: 'Card B'),
+        record('unknown-1'),
+        record('free-1', billingType: LlmModelBillingType.free),
+        record('plan-1', billingType: LlmModelBillingType.inPlan),
+        record('payg-2', billingType: LlmModelBillingType.payAsYouGo),
+        record('free-off', billingType: LlmModelBillingType.free, isDisabled: true),
+        record('card-2', billingType: LlmModelBillingType.benefitCard, cardName: 'Card A'),
+        record('free-2', billingType: LlmModelBillingType.free),
+        record('plan-2', billingType: LlmModelBillingType.inPlan),
+      ], persist: false);
+
+      final names = platformNames(await locator.getLlmModelList());
+
+      // One billing type keeps the order of the server; disabled models stay out.
+      expect(names, [
+        'free-1',
+        'free-2',
+        'plan-1',
+        'plan-2',
+        'payg-1',
+        'payg-2',
+        'unknown-1',
+        'card-1',
+        'card-2',
+      ]);
+    });
+
+    test('没有计费类型的系统模型（开源服务端）保持服务端顺序', () async {
+      await ModelStore.instance.setPlatformRemoteModels([
+        record('m-3'),
+        record('m-1'),
+        record('m-2'),
+      ], persist: false);
+
+      expect(platformNames(await locator.getLlmModelList()), ['m-3', 'm-1', 'm-2']);
+    });
+
+    test('只重排系统模型，自定义模型和应用模型仍排在系统模型之后', () async {
+      await ModelStore.instance.setPlatformRemoteModels([
+        record('payg-1', billingType: LlmModelBillingType.payAsYouGo),
+        record('free-1', billingType: LlmModelBillingType.free),
+      ], persist: false);
+      await ModelStore.instance.setCustomRemoteModels([
+        const RemoteModelRecord(id: 'custom-1', name: 'custom-model', baseUrl: 'http://127.0.0.1:3'),
+      ]);
+      await locator.addAppModel(_model(id: 'app-1', task: 'chat'));
+
+      final models = await locator.getLlmModelList();
+      final sources = [
+        for (final m in models)
+          if (m.source != LlmModelSource.local) m.source,
+      ];
+
+      expect(sources, [
+        LlmModelSource.platform,
+        LlmModelSource.platform,
+        LlmModelSource.custom,
+        LlmModelSource.app,
+      ]);
+      expect(platformNames(models), ['free-1', 'payg-1']);
+    });
+
+    test('自定义模型即使记录里有计费字段也不下发', () async {
       await ModelStore.instance.setCustomRemoteModels(const [
         RemoteModelRecord(
           id: 'custom-billing',
           name: 'custom-billing-model',
           baseUrl: 'http://127.0.0.1:3',
           billingType: LlmModelBillingType.free,
+          cardName: 'Card',
+          planNameZh: '套餐',
+          planNameEn: 'Plan',
         ),
       ]);
 
@@ -531,25 +630,12 @@ void main() {
 
       expect(model.source, LlmModelSource.custom);
       expect(model.billingType, isNull);
-      expect(model.toJson().containsKey('billingType'), isFalse);
-    });
-
-    test('切换禁用状态时保留 billingType', () async {
-      await ModelStore.instance.setCustomRemoteModels(const [
-        RemoteModelRecord(
-          id: 'custom-keep',
-          name: 'custom-keep-model',
-          baseUrl: 'http://127.0.0.1:3',
-          billingType: LlmModelBillingType.plan,
-        ),
-      ]);
-
-      await ModelStore.instance.toggleCustomRemoteModelDisabled('custom-keep');
-
-      expect(
-        ModelStore.instance.customRemoteModels.single.billingType,
-        LlmModelBillingType.plan,
-      );
+      expect(model.cardName, isNull);
+      expect(model.planNameZh, isNull);
+      expect(model.planNameEn, isNull);
+      for (final key in ['billingType', 'cardName', 'planNameZh', 'planNameEn']) {
+        expect(model.toJson().containsKey(key), isFalse, reason: key);
+      }
     });
 
     test('Hive 持久化后重新打开仍能读回 maxOutputTokens', () async {
@@ -565,8 +651,8 @@ void main() {
           name: 'persist-custom-model',
           contextSize: 8192,
           maxOutputTokens: 2048,
-          benefitCardId: 'card-a',
-          benefitCardName: 'Card A',
+          billingType: LlmModelBillingType.benefitCard,
+          cardName: 'Card A',
         ),
       );
       await customBox.put(
@@ -574,7 +660,9 @@ void main() {
         const RemoteModelRecord(
           id: 'persist-billing',
           name: 'persist-billing-model',
-          billingType: LlmModelBillingType.payAsYouGo,
+          billingType: LlmModelBillingType.inPlan,
+          planNameZh: '专业版',
+          planNameEn: 'Pro',
         ),
       );
       await customBox.put(
@@ -605,17 +693,18 @@ void main() {
         expect(custom.contextSize, 8192);
         expect(custom.maxOutputTokens, 2048);
         expect(custom.isDisabled, isFalse);
-        expect(custom.benefitCardId, 'card-a');
-        expect(custom.benefitCardName, 'Card A');
+        expect(custom.billingType, LlmModelBillingType.benefitCard);
+        expect(custom.cardName, 'Card A');
         final ungrouped = reopenedCustom.get('persist-ungrouped')!;
-        expect(ungrouped.benefitCardId, isNull);
-        expect(ungrouped.benefitCardName, isNull);
+        expect(ungrouped.cardName, isNull);
         expect(ungrouped.billingType, isNull);
-        expect(custom.billingType, isNull);
-        expect(
-          reopenedCustom.get('persist-billing')!.billingType,
-          LlmModelBillingType.payAsYouGo,
-        );
+        expect(ungrouped.planNameZh, isNull);
+        expect(ungrouped.planNameEn, isNull);
+        final billing = reopenedCustom.get('persist-billing')!;
+        expect(billing.billingType, LlmModelBillingType.inPlan);
+        expect(billing.planNameZh, '专业版');
+        expect(billing.planNameEn, 'Pro');
+        expect(billing.cardName, isNull);
 
         final app = reopenedApp.get('persist-app')!;
         expect(app.contextSize, 16384);

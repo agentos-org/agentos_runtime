@@ -157,24 +157,24 @@ class RemoteModelRecord {
   final int? maxOutputTokens;
   final bool isDisabled;
 
-  /// ID of the benefit card this platform model is served through; null or blank for every other model.
+  /// How this platform model is billed (free / in plan / pay as you go / benefit card), as the server's model list
+  /// reports it in `billingType`; null when unknown. It is persisted as the wire name of [LlmModelBillingType].
   ///
-  /// Together with [benefitCardName] it only describes the model, the stored [name] / [alias] stay the plain
-  /// model values. The gateway lists them as flat fields next to the model (`isBenefitCard`, `benefitCardId`,
-  /// `benefitCardName`), so same-named models served through different cards or the plan can be told apart.
-  final String? benefitCardId;
-
-  /// Display name of the benefit card named by [benefitCardId]; null or blank when unknown.
-  final String? benefitCardName;
-
-  /// Whether this model is served through a benefit card.
-  bool get isBenefitCard => (benefitCardId?.trim() ?? '').isNotEmpty;
-
-  /// How this platform model is billed (free / in plan / pay as you go); null when unknown.
-  ///
-  /// Only the gateway's system models that are not benefit card models carry it, so it is ignored for a record with
-  /// a [benefitCardId]. It is persisted as the wire name of [LlmModelBillingType].
+  /// It only describes the model, the stored [name] / [alias] stay the plain model values. The gateway lists the
+  /// billing fields as flat fields next to the model, so same-named models served through different cards or the plan
+  /// can be told apart.
   final LlmModelBillingType? billingType;
+
+  /// Name of the benefit card this platform model is served through; the card is identified by it. Only set when
+  /// [billingType] is [LlmModelBillingType.benefitCard]; null or blank for every other model.
+  final String? cardName;
+
+  /// Chinese name of the plan this platform model is included in; only set when [billingType] is
+  /// [LlmModelBillingType.free] or [LlmModelBillingType.inPlan].
+  final String? planNameZh;
+
+  /// English name of the plan this platform model is included in; same conventions as [planNameZh].
+  final String? planNameEn;
 
   const RemoteModelRecord({
     required this.id,
@@ -192,9 +192,10 @@ class RemoteModelRecord {
     this.contextSize,
     this.maxOutputTokens,
     this.isDisabled = false,
-    this.benefitCardId,
-    this.benefitCardName,
     this.billingType,
+    this.cardName,
+    this.planNameZh,
+    this.planNameEn,
   });
 }
 
@@ -485,9 +486,10 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     int? contextSize;
     int? maxOutputTokens;
     bool isDisabled = false;
-    String? benefitCardName;
-    String? benefitCardId;
+    String? cardName;
     LlmModelBillingType? billingType;
+    String? planNameZh;
+    String? planNameEn;
 
     for (var i = 0; i < fieldCount; i++) {
       final tag = reader.readByte();
@@ -539,14 +541,18 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
           break;
         case 15:
           // Tag 15 keeps the slot of the earlier `groupName` field, which held the benefit card name.
-          benefitCardName = reader.read() as String?;
+          cardName = reader.read() as String?;
           break;
-        case 16:
-          benefitCardId = reader.read() as String?;
-          break;
+        // Tag 16 held the benefit card id, which the server no longer reports; it is skipped by `default`.
         case 17:
           // Stored as the wire name; a value this version does not know reads as unknown.
           billingType = LlmModelBillingType.tryParse(reader.read() as String?);
+          break;
+        case 18:
+          planNameZh = reader.read() as String?;
+          break;
+        case 19:
+          planNameEn = reader.read() as String?;
           break;
         default:
           reader.read();
@@ -569,15 +575,17 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
       contextSize: contextSize,
       maxOutputTokens: maxOutputTokens,
       isDisabled: isDisabled,
-      benefitCardId: benefitCardId,
-      benefitCardName: benefitCardName,
       billingType: billingType,
+      cardName: cardName,
+      planNameZh: planNameZh,
+      planNameEn: planNameEn,
     );
   }
 
   @override
   void write(BinaryWriter writer, RemoteModelRecord obj) {
-    writer.writeByte(18);
+    // 19 fields: tags 0-15 and 17-19 (tag 16 is retired).
+    writer.writeByte(19);
     writer.writeByte(0);
     writer.writeString(obj.id);
     writer.writeByte(1);
@@ -609,11 +617,13 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     writer.writeByte(14);
     writer.write(obj.maxOutputTokens);
     writer.writeByte(15);
-    writer.write(obj.benefitCardName);
-    writer.writeByte(16);
-    writer.write(obj.benefitCardId);
+    writer.write(obj.cardName);
     writer.writeByte(17);
     writer.write(obj.billingType?.wireName);
+    writer.writeByte(18);
+    writer.write(obj.planNameZh);
+    writer.writeByte(19);
+    writer.write(obj.planNameEn);
   }
 }
 
