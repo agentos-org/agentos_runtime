@@ -138,6 +138,9 @@ class ImportedModelRecord {
 /// The fields are deliberately "liberal in, strict out": the `type` / `vision` of the old schema were already translated in the migration phase into
 /// the new fields (task / inputModalities), and compatibility fields are no longer persisted here.
 class RemoteModelRecord {
+  /// Declared wire protocol for manually configured models. Null preserves legacy routing.
+  final String? endpointProtocol;
+  final String? adapterSettings;
   final String id;
   final String name;
   final String alias;
@@ -177,6 +180,8 @@ class RemoteModelRecord {
   final String? planNameEn;
 
   const RemoteModelRecord({
+    this.endpointProtocol,
+    this.adapterSettings,
     required this.id,
     required this.name,
     this.alias = '',
@@ -215,6 +220,8 @@ class AppModelRecord {
   final String description;
   final ModelTask task;
   final String provider;
+  final String? endpointProtocol;
+  final String? adapterSettings;
   final List<Modality> inputModalities;
   final List<Modality> outputModalities;
   final ModelCapabilities capabilities;
@@ -239,6 +246,8 @@ class AppModelRecord {
     this.description = '',
     this.task = ModelTask.chat,
     this.provider = '',
+    this.endpointProtocol,
+    this.adapterSettings,
     this.inputModalities = const [Modality.text],
     this.outputModalities = const [Modality.text],
     this.capabilities = const ModelCapabilities(),
@@ -477,6 +486,8 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     String description = '';
     ModelTask task = ModelTask.chat;
     String provider = '';
+    String? endpointProtocol;
+    String? adapterSettings;
     List<Modality> inputModalities = const [Modality.text];
     List<Modality> outputModalities = const [Modality.text];
     ModelCapabilities capabilities = const ModelCapabilities();
@@ -510,7 +521,7 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
           task = reader.read() as ModelTask;
           break;
         case 5:
-          provider = ModelProvider.normalize(reader.readString());
+          provider = reader.readString();
           break;
         case 6:
           inputModalities = (reader.readList()).cast<Modality>();
@@ -551,6 +562,12 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
         case 18:
           planNameZh = reader.read() as String?;
           break;
+        case 20:
+          endpointProtocol = reader.read() as String?;
+          break;
+        case 21:
+          adapterSettings = reader.read() as String?;
+          break;
         case 19:
           planNameEn = reader.read() as String?;
           break;
@@ -565,7 +582,9 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
       alias: alias,
       description: description,
       task: task,
-      provider: provider,
+      provider: endpointProtocol == null ? ModelProvider.normalize(provider) : provider,
+      endpointProtocol: endpointProtocol,
+      adapterSettings: adapterSettings,
       inputModalities: inputModalities,
       outputModalities: outputModalities,
       capabilities: capabilities,
@@ -584,8 +603,8 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
 
   @override
   void write(BinaryWriter writer, RemoteModelRecord obj) {
-    // 19 fields: tags 0-15 and 17-19 (tag 16 is retired).
-    writer.writeByte(19);
+    // 21 fields: tags 0-15 and 17-21 (tag 16 is retired).
+    writer.writeByte(21);
     writer.writeByte(0);
     writer.writeString(obj.id);
     writer.writeByte(1);
@@ -597,7 +616,7 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     writer.writeByte(4);
     writer.write(obj.task);
     writer.writeByte(5);
-    writer.writeString(ModelProvider.normalize(obj.provider));
+    writer.writeString(obj.endpointProtocol == null ? ModelProvider.normalize(obj.provider) : obj.provider);
     writer.writeByte(6);
     writer.writeList(obj.inputModalities);
     writer.writeByte(7);
@@ -624,6 +643,10 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     writer.write(obj.planNameZh);
     writer.writeByte(19);
     writer.write(obj.planNameEn);
+    writer.writeByte(20);
+    writer.write(obj.endpointProtocol);
+    writer.writeByte(21);
+    writer.write(obj.adapterSettings);
   }
 }
 
@@ -640,6 +663,8 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
     String description = '';
     ModelTask task = ModelTask.chat;
     String provider = '';
+    String? endpointProtocol;
+    String? adapterSettings;
     List<Modality> inputModalities = const [Modality.text];
     List<Modality> outputModalities = const [Modality.text];
     ModelCapabilities capabilities = const ModelCapabilities();
@@ -670,7 +695,7 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
           task = reader.read() as ModelTask;
           break;
         case 5:
-          provider = ModelProvider.normalize(reader.readString());
+          provider = reader.readString();
           break;
         case 6:
           inputModalities = (reader.readList()).cast<Modality>();
@@ -702,6 +727,12 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
         case 15:
           maxOutputTokens = reader.read() as int?;
           break;
+        case 16:
+          endpointProtocol = reader.read() as String?;
+          break;
+        case 17:
+          adapterSettings = reader.read() as String?;
+          break;
         default:
           reader.read();
       }
@@ -713,7 +744,11 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
       alias: alias,
       description: description,
       task: task,
-      provider: provider,
+      provider: endpointProtocol == null
+          ? ModelProvider.normalize(provider)
+          : provider,
+      endpointProtocol: endpointProtocol,
+      adapterSettings: adapterSettings,
       inputModalities: inputModalities,
       outputModalities: outputModalities,
       capabilities: capabilities,
@@ -729,7 +764,7 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
 
   @override
   void write(BinaryWriter writer, AppModelRecord obj) {
-    writer.writeByte(16);
+    writer.writeByte(18);
     writer.writeByte(0);
     writer.writeString(obj.id);
     writer.writeByte(1);
@@ -741,7 +776,11 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
     writer.writeByte(4);
     writer.write(obj.task);
     writer.writeByte(5);
-    writer.writeString(ModelProvider.normalize(obj.provider));
+    writer.writeString(
+      obj.endpointProtocol == null
+          ? ModelProvider.normalize(obj.provider)
+          : obj.provider,
+    );
     writer.writeByte(6);
     writer.writeList(obj.inputModalities);
     writer.writeByte(7);
@@ -762,5 +801,9 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
     writer.writeString(obj.appName);
     writer.writeByte(15);
     writer.write(obj.maxOutputTokens);
+    writer.writeByte(16);
+    writer.write(obj.endpointProtocol);
+    writer.writeByte(17);
+    writer.write(obj.adapterSettings);
   }
 }

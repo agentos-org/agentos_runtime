@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:agentos_api/agentos_api.dart' show AppKitService;
 import 'package:logging/logging.dart';
 
 import '../logging/app_logger.dart';
@@ -260,6 +261,8 @@ class ModelStore {
     final m = list[index];
     list[index] = RemoteModelRecord(
       id: m.id,
+      endpointProtocol: m.endpointProtocol,
+      adapterSettings: m.adapterSettings,
       name: m.name,
       alias: m.alias,
       description: m.description,
@@ -302,6 +305,28 @@ class ModelStore {
   // which App-provided endpoints can currently be advertised.
   Set<String>? _activeAppModelIds;
   bool Function(String bundleId)? _appModelOwnerIsRunning;
+  bool _requireAppModelSubscription = false;
+  AppKitService? _appModelAppKit;
+  StreamSubscription<void>? _appModelConnectivitySubscription;
+
+  /// Watch the gateway's current AppKit service and refresh model consumers
+  /// when an App connects or disconnects.
+  void watchAppModelSubscriptions(AppKitService? service) {
+    if (_requireAppModelSubscription && identical(service, _appModelAppKit)) {
+      return;
+    }
+    unawaited(_appModelConnectivitySubscription?.cancel());
+    _requireAppModelSubscription = true;
+    _appModelAppKit = service;
+    _appModelConnectivitySubscription = service?.appConnectivityChanges.listen(
+      (_) => _notifyRemoteModelsChanged(),
+    );
+    _notifyRemoteModelsChanged();
+  }
+
+  bool isAppModelOwnerSubscribed(String bundleId) =>
+      !_requireAppModelSubscription ||
+      (_appModelAppKit?.isAppOnline(bundleId) ?? false);
 
   void setAppModelLifecycleTracking(bool enabled, {bool Function(String bundleId)? isOwnerRunning}) {
     _appModelOwnerIsRunning = enabled ? isOwnerRunning : null;
@@ -312,9 +337,14 @@ class ModelStore {
   List<AppModelRecord> get availableAppModels {
     final records = appModels;
     final active = _activeAppModelIds;
-    return active == null
-        ? records
-        : records.where((model) => active.contains(model.id) && (_appModelOwnerIsRunning?.call(model.appBundleId) ?? true)).toList();
+    return [
+      for (final model in records)
+        if (isAppModelOwnerSubscribed(model.appBundleId) &&
+            (active == null ||
+                (active.contains(model.id) &&
+                    (_appModelOwnerIsRunning?.call(model.appBundleId) ?? true))))
+          model,
+    ];
   }
 
   void _markAppModelRegistered(AppModelRecord model) {
@@ -449,6 +479,8 @@ class ModelStore {
       description: m.description,
       task: m.task,
       provider: m.provider,
+      endpointProtocol: m.endpointProtocol,
+      adapterSettings: m.adapterSettings,
       inputModalities: m.inputModalities,
       outputModalities: m.outputModalities,
       capabilities: m.capabilities,

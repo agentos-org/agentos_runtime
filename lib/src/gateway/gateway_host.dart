@@ -217,6 +217,7 @@ class GatewayHost {
 
     _appCatalog = appCatalog ?? const EmptyAppCatalog();
     _serviceLocator = RuntimeServiceLocator(appCatalog: _appCatalog);
+    ModelStore.instance.watchAppModelSubscriptions(null);
     _port = port ?? ApiConfig.defaultPort;
     _dataPath = dataPath;
     _enableHarness = enableHarness;
@@ -232,6 +233,7 @@ class GatewayHost {
     _bootstrapFuture = KernelBootstrap.createKernel(
       _serviceLocator,
       runtime: runtimeConfig,
+      gatewayPort: _port,
     );
     _isInitialized = true;
     _logger.info('网关服务初始化完成 (dataPath: ${_dataPath ?? "default"})');
@@ -314,6 +316,7 @@ class GatewayHost {
         enableLogging: true,
         enableCors: true,
         gatewayPort: _port,
+        modelJobDirectory: _dataPath == null ? null : '$_dataPath/modelkit',
         harnessKitClient: harnessKitClient,
         harnessKitClientRegistry: _harnessKitClientRegistry,
         appKitServiceOverride: appKitService,
@@ -329,6 +332,7 @@ class GatewayHost {
         },
         onAppKitReady: (service) {
           _appKitLifecycle.replace(service);
+          ModelStore.instance.watchAppModelSubscriptions(service);
         },
       );
 
@@ -408,6 +412,7 @@ class GatewayHost {
   Future<void> stop() async {
     // AppKit hijacks SSE sockets, so closing HttpServer alone cannot close
     // them. Retire this gateway's subscriptions before dropping the server.
+    if (_isInitialized) ModelStore.instance.watchAppModelSubscriptions(null);
     try {
       _previousAppKitService =
           _appKitLifecycle.service ?? _previousAppKitService;

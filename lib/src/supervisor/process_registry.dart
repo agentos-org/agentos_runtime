@@ -402,7 +402,8 @@ class ProcessRegistry {
           // Collect the ports to check: registered ports + preferred ports
           final portsToCheck = <int>{
             for (final r in _records.values) r.port,
-            for (final t in ModelTask.values) t.preferredPort,
+            for (final t in ModelTask.values)
+              if (t.preferredPort > 0) t.preferredPort,
           };
           for (final port in portsToCheck) {
             if (output.contains(':$port')) {

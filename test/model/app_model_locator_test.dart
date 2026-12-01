@@ -1,7 +1,8 @@
 import 'dart:io';
 
-import 'package:agentos_api/agentos_api.dart';
+import 'package:agentos_api/agentos_api.dart' hide ModelTask;
 import 'package:agentos_runtime/src/locator/runtime_service_locator.dart';
+import 'package:agentos_runtime/src/model/model_repository.dart';
 import 'package:agentos_runtime/src/model/model_store.dart';
 import 'package:agentos_runtime/src/storage/hive_storage.dart';
 import 'package:agentos_runtime/src/storage/model_records.dart';
@@ -21,6 +22,9 @@ AppModelData _model({
     id: id,
     name: '$id-name',
     task: task,
+    endpointProtocol: CustomModelEndpoint.values
+        .firstWhere((e) => e.task == task)
+        .path,
     inputModalities: input,
     outputModalities: output,
     stream: stream,
@@ -139,6 +143,41 @@ void main() {
     LlmModelInfo byId(List<LlmModelInfo> models, String id) =>
         models.singleWhere((m) => m.id == id);
 
+    test('old App records stay manageable but require a protocol to be discoverable', () async {
+      await locator.addAppModel(
+        const AppModelData(
+          id: 'old',
+          name: 'old',
+          appBundleId: 'com.example',
+          baseUrl: 'http://localhost:9000',
+        ),
+      );
+      expect(locator.appModels.single.id, 'old');
+      expect(
+        (await locator.getLlmModelList()).where((m) => m.id == 'old'),
+        isEmpty,
+      );
+      await locator.updateAppModel(
+        'old',
+        const AppModelData(
+          id: 'old',
+          name: 'old',
+          appBundleId: 'com.example',
+          task: 'music',
+          provider: 'stable-audio-3',
+          endpointProtocol: '/v1/music',
+          baseUrl: 'http://localhost:9000',
+        ),
+      );
+      await locator.toggleAppModelDisabled('old');
+      await locator.toggleAppModelDisabled('old');
+      final active = (await locator.getLlmModelList()).singleWhere(
+        (m) => m.id == 'old',
+      );
+      expect(active.provider, 'stable-audio-3');
+      expect(active.endpointProtocol, '/v1/music');
+    });
+
     test('平台 / 自定义 / 应用模型分别归入 platform / custom / app', () async {
       await ModelStore.instance.setPlatformRemoteModels(const [
         RemoteModelRecord(
@@ -175,6 +214,41 @@ void main() {
       expect(app.isCustom, isFalse);
     });
 
+    test('preserves media tasks for discoverable custom and app models', () async {
+      const outputByTask = {
+        ModelTask.image: Modality.image,
+        ModelTask.video: Modality.video,
+        ModelTask.music: Modality.audio,
+      };
+      await ModelStore.instance.setCustomRemoteModels([
+        for (final entry in outputByTask.entries)
+          RemoteModelRecord(
+            id: 'custom-${entry.key.name}',
+            name: 'custom-${entry.key.name}',
+            task: entry.key,
+            outputModalities: [entry.value],
+            baseUrl: 'http://127.0.0.1:1',
+          ),
+      ]);
+      for (final task in outputByTask.keys) {
+        await locator.addAppModel(_model(id: 'app-${task.name}', task: task.name));
+      }
+
+      final models = await locator.getLlmModelList();
+      for (final entry in outputByTask.entries) {
+        final task = entry.key.name;
+        final custom = byId(models, 'custom-$task');
+        final app = byId(models, 'app-$task');
+        expect(custom.source, LlmModelSource.custom);
+        expect(app.source, LlmModelSource.app);
+        for (final model in [custom, app]) {
+          expect(model.task, task);
+          expect(model.inputModalities, ['text']);
+          expect(model.outputModalities, [entry.value.value]);
+        }
+      }
+    });
+
     test('应用模型携带 appName 与 appBundleId', () async {
       await locator.addAppModel(_model(id: 'app-1', task: 'chat'));
 
@@ -189,6 +263,7 @@ void main() {
       await locator.addAppModel(
         AppModelData(
           id: 'legacy-app',
+          endpointProtocol: '/v1/chat/completions',
           name: 'legacy-name',
           task: 'chat',
           baseUrl: 'http://127.0.0.1:1',
@@ -237,6 +312,7 @@ void main() {
       await locator.addAppModel(
         AppModelData(
           id: 'app-max',
+          endpointProtocol: '/v1/chat/completions',
           name: 'app-max-name',
           task: 'chat',
           baseUrl: 'http://127.0.0.1:1',
@@ -271,6 +347,7 @@ void main() {
       await locator.addAppModel(
         AppModelData(
           id: 'app-keep',
+          endpointProtocol: '/v1/chat/completions',
           name: 'app-keep-name',
           task: 'chat',
           baseUrl: 'http://127.0.0.1:1',
@@ -295,6 +372,7 @@ void main() {
         'app-keep',
         AppModelData(
           id: 'app-keep',
+          endpointProtocol: '/v1/chat/completions',
           name: 'app-keep-name',
           task: 'chat',
           baseUrl: 'http://127.0.0.1:1',
@@ -677,6 +755,10 @@ void main() {
         const AppModelRecord(
           id: 'persist-app',
           name: 'persist-app-model',
+          task: ModelTask.image,
+          provider: 'local-qwen-image',
+          endpointProtocol: '/api/v1/images',
+          adapterSettings: '{"workflow":{"1":{}},"inputs":{"prompt":"1.text"}}',
           contextSize: 16384,
           maxOutputTokens: 4096,
           appBundleId: 'com.example.app',
@@ -707,6 +789,12 @@ void main() {
         expect(billing.cardName, isNull);
 
         final app = reopenedApp.get('persist-app')!;
+        expect(app.endpointProtocol, '/api/v1/images');
+        expect(app.provider, 'local-qwen-image');
+        expect(
+          app.adapterSettings,
+          '{"workflow":{"1":{}},"inputs":{"prompt":"1.text"}}',
+        );
         expect(app.contextSize, 16384);
         expect(app.maxOutputTokens, 4096);
         expect(app.appBundleId, 'com.example.app');
@@ -745,6 +833,7 @@ void main() {
 
     AppModelData appModel(String bundleId, String id) => AppModelData(
       id: id,
+      endpointProtocol: '/v1/chat/completions',
       name: '$id-name',
       task: 'chat',
       baseUrl: 'http://127.0.0.1:1',
@@ -794,6 +883,7 @@ void main() {
         'id-b',
         AppModelData(
           id: 'id-b',
+          endpointProtocol: '/v1/chat/completions',
           name: 'renamed',
           task: 'chat',
           baseUrl: 'http://127.0.0.1:1',

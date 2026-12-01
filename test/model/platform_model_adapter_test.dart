@@ -41,6 +41,36 @@ void main() {
     return {for (final model in models) model.name: model.provider};
   }
 
+  test(
+    'declared media provider and protocol survive Hive reopen and toggling',
+    () async {
+      const model = RemoteModelRecord(
+        id: 'stable-id',
+        name: 'vendor-model',
+        task: ModelTask.video,
+        provider: 'comfyui',
+        endpointProtocol: '/api/v1/videos',
+        adapterSettings: '{"inputs":{"prompt":"6.text"}}',
+        baseUrl: 'http://127.0.0.1:8188',
+      );
+      await ModelStore.instance.setCustomRemoteModels(const [model]);
+      await ModelStore.instance.toggleCustomRemoteModelDisabled(model.id);
+      await HiveStorage.close();
+      await HiveStorage.init(tempRoot.path);
+      final restored = HiveStorage.customRemoteModelsBox.get(model.id)!;
+      expect(restored.isDisabled, isTrue);
+      expect(restored.endpointProtocol, model.endpointProtocol);
+      expect(restored.provider, 'comfyui');
+      expect(restored.adapterSettings, model.adapterSettings);
+      await ModelStore.instance.toggleCustomRemoteModelDisabled(model.id);
+      final listed = (await locator.getLlmModelList()).firstWhere(
+        (m) => m.id == model.id,
+      );
+      expect(listed.provider, 'comfyui');
+      expect(listed.endpointProtocol, '/api/v1/videos');
+    },
+  );
+
   test('platform Claude models use the anthropic adapter', () async {
     await ModelStore.instance.setPlatformRemoteModels(const [
       RemoteModelRecord(

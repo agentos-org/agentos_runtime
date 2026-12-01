@@ -664,6 +664,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       case ModelTask.tts:       return ApiConfig.serviceLlmTts;
       case ModelTask.asr:       return ApiConfig.serviceLlmAsr;
       case ModelTask.decision:  return ApiConfig.serviceLlmDecision;
+      case ModelTask.image:
+      case ModelTask.video:
+      case ModelTask.music:
+        return null;
     }
   }
 
@@ -1112,7 +1116,9 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     }
 
     // Append models registered by third-party apps
-    for (final appModel in store.availableAppModels.where((m) => !m.isDisabled)) {
+    for (final appModel in store.availableAppModels.where(
+      (m) => !m.isDisabled && m.endpointProtocol != null,
+    )) {
       modelList.add(_appRecordToLlmModelInfo(appModel));
     }
 
@@ -1174,7 +1180,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       // Platform Claude models must be called through the Messages protocol, so they are marked
       // by model name; custom models keep the provider chosen by the user.
       provider: isCustom
-          ? ModelProvider.adapter(remote.provider)
+          ? (remote.endpointProtocol == null ? ModelProvider.adapter(remote.provider) : remote.provider)
           : ModelProvider.platformAdapter(remote.provider, remote.name),
       description: remote.description,
       parameters: '',
@@ -1191,6 +1197,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       baseUrl: remote.baseUrl,
       apiKey: remote.apiKey,
       isCustom: isCustom,
+      endpointProtocol: isCustom ? remote.endpointProtocol : null,
+      adapterSettings: isCustom ? remote.adapterSettings : null,
       // The billing fields are the server's own and for system models only. A benefit card model stays a
       // platform model (same `source`, plain name / alias); `cardName` tells which card it belongs to.
       billingType: isCustom ? null : remote.billingType,
@@ -1216,7 +1224,9 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       id: app.id,
       name: app.name,
       alias: app.alias,
-      provider: ModelProvider.adapter(app.provider),
+      provider: app.provider,
+      endpointProtocol: app.endpointProtocol,
+      adapterSettings: app.adapterSettings,
       description: app.description,
       parameters: '',
       paramsB: 0,
@@ -1260,6 +1270,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       description: m.description,
       task: m.task.name,
       provider: m.provider,
+      endpointProtocol: m.endpointProtocol,
+      adapterSettings: m.adapterSettings,
       inputModalities: _modalityValues(m.inputModalities),
       outputModalities: _modalityValues(m.outputModalities),
       stream: m.capabilities.stream,
@@ -1332,6 +1344,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       description: data.description,
       task: task,
       provider: data.provider,
+      endpointProtocol: data.endpointProtocol,
+      adapterSettings: data.adapterSettings,
       inputModalities:
           parseModalities(data.inputModalities, _defaultInputs(task)),
       outputModalities:
@@ -1365,7 +1379,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       case ModelTask.tts:
         return 'textToSpeech';
       case ModelTask.decision:
-        return 'decision';
+      case ModelTask.image:
+      case ModelTask.video:
+      case ModelTask.music:
+        return task.name;
       case ModelTask.chat:
         return vision ? 'imageTextToText' : 'textGeneration';
     }
@@ -1380,6 +1397,9 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       case ModelTask.chat:
         return vision ? const ['text', 'image'] : const ['text'];
       case ModelTask.embedding:
+      case ModelTask.image:
+      case ModelTask.video:
+      case ModelTask.music:
         return const ['text'];
       case ModelTask.asr:
         return const ['audio'];
@@ -1402,6 +1422,10 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
         return const ['audio'];
       case ModelTask.decision:
         return const ['decisions'];
+      case ModelTask.image:
+      case ModelTask.video:
+      case ModelTask.music:
+        return [task.mediaOutput!.value];
     }
   }
 }

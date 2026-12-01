@@ -31,15 +31,27 @@ enum ModelTask {
   embedding('Embedding', '向量嵌入', 52200),
   asr('ASR', '语音识别', 52300),
   tts('TTS', '语音合成', 52400),
-  decision('Decision', '决策', 52500);
+  decision('Decision', '决策', 52500),
+  image('Image Generation', '图像生成', 0),
+  video('Video Generation', '视频生成', 0),
+  music('Music Generation', '音乐生成', 0);
 
   final String displayName;
   final String displayNameCN;
 
-  /// Preferred port (tried first, falling back to an OS-assigned random port when occupied)
+  /// Preferred local service port. A zero value means no reserved port.
   final int preferredPort;
 
   const ModelTask(this.displayName, this.displayNameCN, this.preferredPort);
+
+  Modality? get mediaOutput => switch (this) {
+    ModelTask.image => Modality.image,
+    ModelTask.video => Modality.video,
+    ModelTask.music => Modality.audio,
+    _ => null,
+  };
+
+  bool get isMediaGeneration => mediaOutput != null;
 
   /// Return the localized task name according to the current locale
   String get localizedDisplayName {
@@ -54,6 +66,12 @@ enum ModelTask {
         return 'modelTaskTts'.tr;
       case ModelTask.decision:
         return 'modelTaskDecision'.tr;
+      case ModelTask.image:
+        return 'modelTaskImage'.tr;
+      case ModelTask.video:
+        return 'modelTaskVideo'.tr;
+      case ModelTask.music:
+        return 'modelTaskMusic'.tr;
     }
   }
 }
