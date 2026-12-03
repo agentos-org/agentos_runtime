@@ -1117,7 +1117,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
 
     // Append models registered by third-party apps
     for (final appModel in store.availableAppModels.where(
-      (m) => !m.isDisabled && m.endpointProtocol != null,
+      (m) => !m.isDisabled && m.modelEndpoints.isNotEmpty,
     )) {
       modelList.add(_appRecordToLlmModelInfo(appModel));
     }
@@ -1180,7 +1180,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       // Platform Claude models must be called through the Messages protocol, so they are marked
       // by model name; custom models keep the provider chosen by the user.
       provider: isCustom
-          ? (remote.endpointProtocol == null ? ModelProvider.adapter(remote.provider) : remote.provider)
+          ? (remote.modelEndpoints.isEmpty ? ModelProvider.adapter(remote.provider) : remote.provider)
           : ModelProvider.platformAdapter(remote.provider, remote.name),
       description: remote.description,
       parameters: '',
@@ -1197,7 +1197,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       baseUrl: remote.baseUrl,
       apiKey: remote.apiKey,
       isCustom: isCustom,
-      endpointProtocol: isCustom ? remote.endpointProtocol : null,
+      modelEndpoints: remote.modelEndpoints,
       adapterSettings: isCustom ? remote.adapterSettings : null,
       // The billing fields are the server's own and for system models only. A benefit card model stays a
       // platform model (same `source`, plain name / alias); `cardName` tells which card it belongs to.
@@ -1225,7 +1225,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       name: app.name,
       alias: app.alias,
       provider: app.provider,
-      endpointProtocol: app.endpointProtocol,
+      modelEndpoints: app.modelEndpoints,
       adapterSettings: app.adapterSettings,
       description: app.description,
       parameters: '',
@@ -1270,7 +1270,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       description: m.description,
       task: m.task.name,
       provider: m.provider,
-      endpointProtocol: m.endpointProtocol,
+      modelEndpoints: m.modelEndpoints,
       adapterSettings: m.adapterSettings,
       inputModalities: _modalityValues(m.inputModalities),
       outputModalities: _modalityValues(m.outputModalities),
@@ -1344,7 +1344,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       description: data.description,
       task: task,
       provider: data.provider,
-      endpointProtocol: data.endpointProtocol,
+      modelEndpoints: data.modelEndpoints,
       adapterSettings: data.adapterSettings,
       inputModalities:
           parseModalities(data.inputModalities, _defaultInputs(task)),

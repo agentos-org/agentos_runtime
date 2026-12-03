@@ -261,7 +261,7 @@ class ModelStore {
     final m = list[index];
     list[index] = RemoteModelRecord(
       id: m.id,
-      endpointProtocol: m.endpointProtocol,
+      modelEndpoints: m.modelEndpoints,
       adapterSettings: m.adapterSettings,
       name: m.name,
       alias: m.alias,
@@ -479,7 +479,7 @@ class ModelStore {
       description: m.description,
       task: m.task,
       provider: m.provider,
-      endpointProtocol: m.endpointProtocol,
+      modelEndpoints: m.modelEndpoints,
       adapterSettings: m.adapterSettings,
       inputModalities: m.inputModalities,
       outputModalities: m.outputModalities,

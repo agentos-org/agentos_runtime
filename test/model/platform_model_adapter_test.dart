@@ -71,6 +71,27 @@ void main() {
     },
   );
 
+  test('both chat endpoints survive Hive and model discovery', () async {
+    const model = RemoteModelRecord(
+      id: 'dual-id',
+      name: 'dual-model',
+      provider: 'openai_compatible',
+      modelEndpoints: ['/v1/chat/completions', '/v1/responses'],
+      baseUrl: 'http://127.0.0.1:8188/v1',
+    );
+    await ModelStore.instance.setCustomRemoteModels(const [model]);
+    await ModelStore.instance.toggleCustomRemoteModelDisabled(model.id);
+    await HiveStorage.close();
+    await HiveStorage.init(tempRoot.path);
+    final restored = HiveStorage.customRemoteModelsBox.get(model.id)!;
+    expect(restored.modelEndpoints, model.modelEndpoints);
+    await ModelStore.instance.toggleCustomRemoteModelDisabled(model.id);
+    final listed = (await locator.getLlmModelList()).singleWhere(
+      (entry) => entry.id == model.id,
+    );
+    expect(listed.modelEndpoints, model.modelEndpoints);
+  });
+
   test('platform Claude models use the anthropic adapter', () async {
     await ModelStore.instance.setPlatformRemoteModels(const [
       RemoteModelRecord(

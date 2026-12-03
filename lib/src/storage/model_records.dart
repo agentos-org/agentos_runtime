@@ -138,8 +138,18 @@ class ImportedModelRecord {
 /// The fields are deliberately "liberal in, strict out": the `type` / `vision` of the old schema were already translated in the migration phase into
 /// the new fields (task / inputModalities), and compatibility fields are no longer persisted here.
 class RemoteModelRecord {
-  /// Declared wire protocol for manually configured models. Null preserves legacy routing.
-  final String? endpointProtocol;
+  /// Protocol paths supported by this model binding.
+  final List<String>? _modelEndpoints;
+  final String? _legacyEndpoint;
+
+  List<String> get modelEndpoints =>
+      _modelEndpoints ?? [if (_legacyEndpoint case final String path) path];
+
+  /// Compatibility with callers that still read a single protocol.
+  String? get endpointProtocol =>
+      modelEndpoints.contains('/v1/chat/completions')
+      ? '/v1/chat/completions'
+      : modelEndpoints.firstOrNull;
   final String? adapterSettings;
   final String id;
   final String name;
@@ -180,7 +190,8 @@ class RemoteModelRecord {
   final String? planNameEn;
 
   const RemoteModelRecord({
-    this.endpointProtocol,
+    this._modelEndpoints,
+    String? endpointProtocol,
     this.adapterSettings,
     required this.id,
     required this.name,
@@ -201,7 +212,7 @@ class RemoteModelRecord {
     this.cardName,
     this.planNameZh,
     this.planNameEn,
-  });
+  }) : _legacyEndpoint = endpointProtocol;
 }
 
 /// Persistent record of a model registered by a third-party app
@@ -220,7 +231,17 @@ class AppModelRecord {
   final String description;
   final ModelTask task;
   final String provider;
-  final String? endpointProtocol;
+  final List<String>? _modelEndpoints;
+  final String? _legacyEndpoint;
+
+  List<String> get modelEndpoints =>
+      _modelEndpoints ?? [if (_legacyEndpoint case final String path) path];
+
+  /// Compatibility with callers that still read a single protocol.
+  String? get endpointProtocol =>
+      modelEndpoints.contains('/v1/chat/completions')
+      ? '/v1/chat/completions'
+      : modelEndpoints.firstOrNull;
   final String? adapterSettings;
   final List<Modality> inputModalities;
   final List<Modality> outputModalities;
@@ -246,7 +267,8 @@ class AppModelRecord {
     this.description = '',
     this.task = ModelTask.chat,
     this.provider = '',
-    this.endpointProtocol,
+    this._modelEndpoints,
+    String? endpointProtocol,
     this.adapterSettings,
     this.inputModalities = const [Modality.text],
     this.outputModalities = const [Modality.text],
@@ -258,7 +280,7 @@ class AppModelRecord {
     this.isDisabled = false,
     required this.appBundleId,
     this.appName = '',
-  });
+  }) : _legacyEndpoint = endpointProtocol;
 }
 
 // ============================================================================
@@ -486,7 +508,8 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     String description = '';
     ModelTask task = ModelTask.chat;
     String provider = '';
-    String? endpointProtocol;
+    String? legacyEndpoint;
+    List<String>? modelEndpoints;
     String? adapterSettings;
     List<Modality> inputModalities = const [Modality.text];
     List<Modality> outputModalities = const [Modality.text];
@@ -563,10 +586,13 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
           planNameZh = reader.read() as String?;
           break;
         case 20:
-          endpointProtocol = reader.read() as String?;
+          legacyEndpoint = reader.read() as String?;
           break;
         case 21:
           adapterSettings = reader.read() as String?;
+          break;
+        case 22:
+          modelEndpoints = (reader.read() as List).cast<String>();
           break;
         case 19:
           planNameEn = reader.read() as String?;
@@ -576,14 +602,18 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
       }
     }
 
+    final endpoints =
+        modelEndpoints ?? [if (legacyEndpoint != null) legacyEndpoint];
     return RemoteModelRecord(
       id: id,
       name: name,
       alias: alias,
       description: description,
       task: task,
-      provider: endpointProtocol == null ? ModelProvider.normalize(provider) : provider,
-      endpointProtocol: endpointProtocol,
+      provider: endpoints.isEmpty
+          ? ModelProvider.normalize(provider)
+          : provider,
+      modelEndpoints: endpoints,
       adapterSettings: adapterSettings,
       inputModalities: inputModalities,
       outputModalities: outputModalities,
@@ -603,8 +633,8 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
 
   @override
   void write(BinaryWriter writer, RemoteModelRecord obj) {
-    // 21 fields: tags 0-15 and 17-21 (tag 16 is retired).
-    writer.writeByte(21);
+    // 22 fields: tags 0-15 and 17-22 (tag 16 is retired).
+    writer.writeByte(22);
     writer.writeByte(0);
     writer.writeString(obj.id);
     writer.writeByte(1);
@@ -616,7 +646,11 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     writer.writeByte(4);
     writer.write(obj.task);
     writer.writeByte(5);
-    writer.writeString(obj.endpointProtocol == null ? ModelProvider.normalize(obj.provider) : obj.provider);
+    writer.writeString(
+      obj.modelEndpoints.isEmpty
+          ? ModelProvider.normalize(obj.provider)
+          : obj.provider,
+    );
     writer.writeByte(6);
     writer.writeList(obj.inputModalities);
     writer.writeByte(7);
@@ -647,6 +681,8 @@ class RemoteModelRecordAdapter extends TypeAdapter<RemoteModelRecord> {
     writer.write(obj.endpointProtocol);
     writer.writeByte(21);
     writer.write(obj.adapterSettings);
+    writer.writeByte(22);
+    writer.write(obj.modelEndpoints);
   }
 }
 
@@ -663,7 +699,8 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
     String description = '';
     ModelTask task = ModelTask.chat;
     String provider = '';
-    String? endpointProtocol;
+    String? legacyEndpoint;
+    List<String>? modelEndpoints;
     String? adapterSettings;
     List<Modality> inputModalities = const [Modality.text];
     List<Modality> outputModalities = const [Modality.text];
@@ -728,26 +765,31 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
           maxOutputTokens = reader.read() as int?;
           break;
         case 16:
-          endpointProtocol = reader.read() as String?;
+          legacyEndpoint = reader.read() as String?;
           break;
         case 17:
           adapterSettings = reader.read() as String?;
+          break;
+        case 18:
+          modelEndpoints = (reader.read() as List).cast<String>();
           break;
         default:
           reader.read();
       }
     }
 
+    final endpoints =
+        modelEndpoints ?? [if (legacyEndpoint != null) legacyEndpoint];
     return AppModelRecord(
       id: id,
       name: name,
       alias: alias,
       description: description,
       task: task,
-      provider: endpointProtocol == null
+      provider: endpoints.isEmpty
           ? ModelProvider.normalize(provider)
           : provider,
-      endpointProtocol: endpointProtocol,
+      modelEndpoints: endpoints,
       adapterSettings: adapterSettings,
       inputModalities: inputModalities,
       outputModalities: outputModalities,
@@ -764,7 +806,7 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
 
   @override
   void write(BinaryWriter writer, AppModelRecord obj) {
-    writer.writeByte(18);
+    writer.writeByte(19);
     writer.writeByte(0);
     writer.writeString(obj.id);
     writer.writeByte(1);
@@ -777,7 +819,7 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
     writer.write(obj.task);
     writer.writeByte(5);
     writer.writeString(
-      obj.endpointProtocol == null
+      obj.modelEndpoints.isEmpty
           ? ModelProvider.normalize(obj.provider)
           : obj.provider,
     );
@@ -805,5 +847,7 @@ class AppModelRecordAdapter extends TypeAdapter<AppModelRecord> {
     writer.write(obj.endpointProtocol);
     writer.writeByte(17);
     writer.write(obj.adapterSettings);
+    writer.writeByte(18);
+    writer.write(obj.modelEndpoints);
   }
 }
