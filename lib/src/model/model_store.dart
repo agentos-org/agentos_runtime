@@ -649,6 +649,8 @@ class ModelStore {
       mmprojSizeGB: source.mmprojSizeGB,
       vocoderUrl: source.vocoderUrl,
       vocoderSizeGB: source.vocoderSizeGB,
+      pleUrl: source.pleUrl,
+      pleSizeGB: source.pleSizeGB,
     );
 
     double lastPersisted = 0.0;
@@ -663,6 +665,8 @@ class ModelStore {
       mmprojSizeGB: source.mmprojSizeGB,
       vocoderUrl: source.vocoderUrl,
       vocoderSizeGB: source.vocoderSizeGB,
+      pleUrl: source.pleUrl,
+      pleSizeGB: source.pleSizeGB,
       onProgress: (progress) {
         _emitDownloadEvent(modelId, progress, DownloadState.downloading);
         if (progress - lastPersisted >= 0.05) {
@@ -679,6 +683,8 @@ class ModelStore {
             mmprojSizeGB: source.mmprojSizeGB,
             vocoderUrl: source.vocoderUrl,
             vocoderSizeGB: source.vocoderSizeGB,
+            pleUrl: source.pleUrl,
+            pleSizeGB: source.pleSizeGB,
           );
         }
       },
@@ -731,6 +737,8 @@ class ModelStore {
       mmprojSizeGB: source?.mmprojSizeGB,
       vocoderUrl: source?.vocoderUrl,
       vocoderSizeGB: source?.vocoderSizeGB,
+      pleUrl: source?.pleUrl,
+      pleSizeGB: source?.pleSizeGB,
       onProgress: (progress) =>
           _emitDownloadEvent(modelId, progress, DownloadState.downloading),
       onStatus: (status) => _emitDownloadEvent(

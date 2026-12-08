@@ -9,7 +9,7 @@ import '../../host/runtime_host.dart';
 import '../../i18n/runtime_i18n.dart';
 import '../../logging/app_logger.dart';
 import '../../system/system_info_service.dart';
-import '../../model/model_repository.dart' show ModelTask;
+import '../../model/model_repository.dart' show ModelRepository, ModelTask;
 import '../process_registry.dart';
 import 'server_failure_extractor.dart';
 
@@ -118,6 +118,9 @@ class LlamaServiceInstance {
     // Record the model file size, used to compute the startup timeout dynamically
     // Loading a large model + slow storage (such as an external drive) may take far longer than a fixed 30s timeout
     int totalModelBytes = 0;
+    // External PLE (engram) table stored next to the model (models split into weights + table, such as the unsloth
+    // Qwen4 GGUFs). Null when the model has no such table, in which case nothing below changes.
+    String? plePath;
     try {
       totalModelBytes = await modelFile.length();
       if (mmprojPath != null) {
@@ -125,6 +128,12 @@ class LlamaServiceInstance {
         if (await mmprojFile.exists()) {
           totalModelBytes += await mmprojFile.length();
         }
+      }
+      final pleCandidate = ModelRepository.plePathForModelFile(modelPath);
+      final pleFile = File(pleCandidate);
+      if (await pleFile.exists()) {
+        plePath = pleCandidate;
+        totalModelBytes += await pleFile.length();
       }
     } catch (_) {
       totalModelBytes = 0;
@@ -244,6 +253,14 @@ class LlamaServiceInstance {
           error: 'projectorFileNotExist'.trParams({'label': projectorKey.tr, 'path': mmprojPath}),
         );
       }
+    }
+
+    // Models split into "weights + external PLE table": the second GGUF holds only the per-layer embedding table.
+    // The single-file name `<modelId>.gguf` does not follow llama.cpp's `-0000X-of-0000N` split naming, so the table
+    // cannot be discovered automatically and must be passed explicitly with --ple (mmap + lazy loading keep the
+    // table out of RAM until it is read).
+    if (plePath != null) {
+      args.addAll(['--ple', plePath]);
     }
 
     // macOS Metal acceleration

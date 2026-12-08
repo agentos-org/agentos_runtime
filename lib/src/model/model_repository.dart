@@ -179,17 +179,45 @@ enum DownloadState {
 
 /// Download task class
 /// Manages the download of a single model file, supporting pause, resume and cancel
+///
+/// Transient network failures (DNS lookup / connection errors, TLS handshake errors, timeouts, a connection that
+/// stalls or drops mid-body, HTTP 429 / 5xx) are retried automatically with increasing delays. Every retry continues
+/// from the `.download` temporary file with a Range request, so nothing is downloaded twice. Permanent failures
+/// (such as HTTP 404 / 403 or a full disk) fail right away.
 class DownloadTask {
+  /// Delays before the successive automatic retries; its length is the maximum number of consecutive retries.
+  ///
+  /// The counter is reset as soon as data flows again, so a long download survives many separated hiccups, while a
+  /// persistent outage still fails after about 17 seconds (three retries).
+  static const List<Duration> defaultRetryDelays = [
+    Duration(seconds: 2),
+    Duration(seconds: 5),
+    Duration(seconds: 10),
+  ];
+
+  /// Longest wait for the response headers or for the next chunk of data before the attempt counts as stalled
+  static const Duration defaultStallTimeout = Duration(seconds: 60);
+
   final String modelId;
   final String downloadUrl;
   final String filePath;
   final String tempPath;
-  
+
+  final List<Duration> _retryDelays;
+  final Duration _stallTimeout;
+
   DownloadState _state = DownloadState.idle;
   int _downloadedBytes = 0;
   int _totalBytes = 0;
   String? _error;
-  
+
+  /// Number of consecutive automatic retries used so far
+  int _retryCount = 0;
+
+  /// Identifies the current chain of attempts. [start] bumps it, so a delayed retry or a late callback that belongs
+  /// to an older chain (the task was paused and restarted in the meantime) can tell it has been superseded.
+  int _generation = 0;
+
   HttpClient? _httpClient;
   IOSink? _fileSink;
   StreamSubscription? _subscription;
@@ -200,11 +228,16 @@ class DownloadTask {
   void Function(String status)? onStatus;
   void Function(DownloadState state)? onStateChanged;
   
+  /// [retryDelays] / [stallTimeout] override the defaults (mainly for tests).
   DownloadTask({
     required this.modelId,
     required this.downloadUrl,
     required this.filePath,
-  }) : tempPath = '$filePath.download';
+    List<Duration>? retryDelays,
+    Duration? stallTimeout,
+  })  : tempPath = '$filePath.download',
+        _retryDelays = retryDelays ?? defaultRetryDelays,
+        _stallTimeout = stallTimeout ?? defaultStallTimeout;
   
   /// Current state
   DownloadState get state => _state;
@@ -243,20 +276,43 @@ class DownloadTask {
     
     _completer = Completer<DownloadResult>();
     _error = null;
-    
-    // Check whether a partially downloaded file exists (resumable download)
-    final tempFile = File(tempPath);
-    if (await tempFile.exists()) {
-      final stat = await tempFile.stat();
-      _downloadedBytes = stat.size;
-    } else {
-      _downloadedBytes = 0;
-    }
+    _retryCount = 0;
+    final generation = ++_generation;
     
     _setState(DownloadState.downloading);
     onStatus?.call('connectingServer'.tr);
     
+    await _attempt(generation);
+    
+    return _completer!.future;
+  }
+
+  /// Whether [e] is a short-lived network problem that is worth retrying
+  static bool _isTransientError(Object e) {
+    if (e is SocketException || e is TlsException || e is TimeoutException) {
+      return true;
+    }
+    // HttpException covers "connection closed before full header / while receiving data"; a redirect loop or an
+    // exceeded redirect limit will not fix itself
+    if (e is HttpException) return !e.message.contains('Redirect');
+    return false;
+  }
+
+  /// Run one download attempt: connect, then stream the body into the temporary file
+  ///
+  /// Returns once the attempt has been set up (the body keeps streaming in the background). The final outcome is
+  /// delivered through [_completer]; failures go through [_onAttemptFailed], which decides whether to retry.
+  Future<void> _attempt(int generation) async {
     try {
+      // Check whether a partially downloaded file exists (resumable download)
+      final tempFile = File(tempPath);
+      if (await tempFile.exists()) {
+        final stat = await tempFile.stat();
+        _downloadedBytes = stat.size;
+      } else {
+        _downloadedBytes = 0;
+      }
+      
       _httpClient = HttpClient();
       _httpClient!.connectionTimeout = const Duration(seconds: 30);
       _httpClient!.userAgent = 'AgentOS-Desktop/1.0 (Flutter)';
@@ -272,7 +328,15 @@ class DownloadTask {
         onStatus?.call('resumingDownload'.tr);
       }
       
-      final response = await request.close();
+      final response = await request.close().timeout(_stallTimeout);
+      
+      // Paused / cancelled / restarted while connecting: drop this connection and leave the state alone
+      if (generation != _generation || _state != DownloadState.downloading) {
+        try {
+          (await response.detachSocket()).destroy();
+        } catch (_) {}
+        return;
+      }
       
       // Check the response status
       if (response.statusCode == 200) {
@@ -292,59 +356,127 @@ class DownloadTask {
         }
         _fileSink = tempFile.openWrite(mode: FileMode.append);
       } else {
-        _httpClient?.close();
-        _setState(DownloadState.failed);
-        _error = 'httpError'.trParams({'code': '${response.statusCode}'});
-        _completer!.complete(DownloadResult(success: false, error: _error));
-        return _completer!.future;
+        final code = response.statusCode;
+        // The body of an error response is not needed: drop the connection instead of reading it
+        try {
+          (await response.detachSocket()).destroy();
+        } catch (_) {}
+        await _onAttemptFailed(
+          generation,
+          'httpError'.trParams({'code': '$code'}),
+          // Rate limiting and server-side errors are usually short-lived; 4xx such as 404 / 403 will not fix themselves
+          transient: code == 429 || code >= 500,
+        );
+        return;
       }
       
       onStatus?.call('downloadingDots'.tr);
       
+      // A connection that delivers no data for [_stallTimeout] becomes a transient error, so it gets retried
+      // instead of hanging forever
+      final body = response.timeout(_stallTimeout, onTimeout: (sink) {
+        sink.addError(
+          TimeoutException('No data received for ${_stallTimeout.inSeconds}s'),
+        );
+        sink.close();
+      });
+      
       // Listen to the data stream
-      _subscription = response.listen(
+      _subscription = body.listen(
         (chunk) {
-          if (_state != DownloadState.downloading) return;
+          if (generation != _generation || _state != DownloadState.downloading) return;
           
           _fileSink?.add(chunk);
           _downloadedBytes += chunk.length;
+          // Data is flowing again: only consecutive failures count towards the retry limit
+          _retryCount = 0;
           
           if (_totalBytes > 0) {
             onProgress?.call(progress);
           }
         },
         onDone: () async {
+          // Belongs to an older chain: the newer attempt owns the sink and the client now
+          if (generation != _generation) return;
+          
           await _fileSink?.close();
           _fileSink = null;
           _httpClient?.close();
           _httpClient = null;
           
-          if (_state == DownloadState.downloading) {
-            // Download finished, rename the file
-            await _finishDownload();
+          if (_state != DownloadState.downloading) return;
+          
+          // The connection ended before all bytes arrived. Finishing now would turn a truncated file into the
+          // model, so continue it with a Range request instead.
+          if (_totalBytes > 0 && _downloadedBytes < _totalBytes) {
+            await _onAttemptFailed(
+              generation,
+              'downloadFailedError'.trParams({
+                'error':
+                    'connection closed after $_downloadedBytes of $_totalBytes bytes',
+              }),
+              transient: true,
+            );
+            return;
           }
+          
+          // Download finished, rename the file
+          await _finishDownload();
         },
-        onError: (e) async {
-          await _cleanup();
-          _setState(DownloadState.failed);
-          _error = 'downloadFailedError'.trParams({'error': '$e'});
-          if (!_completer!.isCompleted) {
-            _completer!.complete(DownloadResult(success: false, error: _error));
-          }
+        onError: (Object e) {
+          unawaited(_onAttemptFailed(
+            generation,
+            'downloadFailedError'.trParams({'error': '$e'}),
+            transient: _isTransientError(e),
+          ));
         },
         cancelOnError: true,
       );
       
     } catch (e) {
-      await _cleanup();
-      _setState(DownloadState.failed);
-      _error = 'downloadFailedError'.trParams({'error': '$e'});
-      if (!_completer!.isCompleted) {
-        _completer!.complete(DownloadResult(success: false, error: _error));
-      }
+      await _onAttemptFailed(
+        generation,
+        'downloadFailedError'.trParams({'error': '$e'}),
+        transient: _isTransientError(e),
+      );
+    }
+  }
+
+  /// Handle a failed attempt: retry after a delay when the failure is transient and retries are left, otherwise fail
+  ///
+  /// [message] is the error reported when the task finally gives up.
+  Future<void> _onAttemptFailed(
+    int generation,
+    String message, {
+    required bool transient,
+  }) async {
+    // A newer start() or a pause() / cancel() took over: whatever this attempt reports is obsolete
+    if (generation != _generation || _state != DownloadState.downloading) return;
+    
+    await _cleanup();
+    
+    if (transient && _retryCount < _retryDelays.length) {
+      final delay = _retryDelays[_retryCount];
+      _retryCount++;
+      onStatus?.call('downloadRetrying'.trParams({
+        'seconds': '${delay.inSeconds}',
+        'current': '$_retryCount',
+        'max': '${_retryDelays.length}',
+      }));
+      
+      await Future.delayed(delay);
+      // Paused, cancelled or restarted while waiting: the retry is no longer wanted
+      if (generation != _generation || _state != DownloadState.downloading) return;
+      
+      await _attempt(generation);
+      return;
     }
     
-    return _completer!.future;
+    _setState(DownloadState.failed);
+    _error = message;
+    if (!_completer!.isCompleted) {
+      _completer!.complete(DownloadResult(success: false, error: _error));
+    }
   }
   
   /// Pause the download
@@ -461,7 +593,8 @@ class DownloadTask {
     await _fileSink?.close();
     _fileSink = null;
     
-    _httpClient?.close();
+    // Abort the connection instead of waiting for it: a failed / stalled attempt must not block the retry
+    _httpClient?.close(force: true);
     _httpClient = null;
   }
   
@@ -675,6 +808,38 @@ class ModelRepository {
     return mmprojPath != null;
   }
 
+  /// File-name suffix of the external per-layer embedding (PLE / "engram") table stored next to a model file.
+  ///
+  /// Some GGUF releases (such as the unsloth Qwen4 quantizations) ship as "weights + PLE table": the second GGUF
+  /// holds only the table. The model file is stored as `<modelId>.gguf`, so llama.cpp cannot find the table by its
+  /// `-0000X-of-0000N` split naming and it is passed explicitly with `--ple` instead (see `LlamaServiceInstance`).
+  ///
+  /// The suffix deliberately does not end in `.gguf`, so that nothing that scans the model directory for `.gguf`
+  /// files (such as [getLocalModels]) mistakes the table for a standalone model.
+  static const String pleFileSuffix = '-ple.gguf_file';
+
+  /// Conventional location of the PLE table that belongs to [modelFilePath] (`<name>.gguf` -> `<name>-ple.gguf_file`).
+  static String plePathForModelFile(String modelFilePath) {
+    final dir = path.dirname(modelFilePath);
+    final base = path.basenameWithoutExtension(modelFilePath);
+    return path.join(dir, '$base$pleFileSuffix');
+  }
+
+  /// Get the PLE table file path (models split into weights + PLE table); null when it has not been downloaded
+  Future<String?> getPlePath(String modelId) async {
+    final modelsDir = await getModelsDirectory();
+    final plePath = path.join(modelsDir, '$modelId$pleFileSuffix');
+    if (await File(plePath).exists()) {
+      return plePath;
+    }
+    return null;
+  }
+
+  /// Check whether the PLE table file has been downloaded
+  Future<bool> isPleDownloaded(String modelId) async {
+    return await getPlePath(modelId) != null;
+  }
+
   /// Get the vocoder file path (TTS models)
   ///
   /// Look up by the model-specific name `$modelId-vocoder.gguf` first (downloads and imports use
@@ -803,9 +968,15 @@ class ModelRepository {
   /// [mmprojSizeGB] size of the mmproj file (used to compute the total progress)
   /// [vocoderUrl] download address of the vocoder file (needed by TTS models)
   /// [vocoderSizeGB] size of the vocoder file (used to compute the total progress)
+  /// [pleUrl] download address of the external PLE (engram) table (needed by models split into weights + table)
+  /// [pleSizeGB] size of the PLE table (used to compute the total progress)
   /// [onProgress] progress callback (0.0 - 1.0)
   /// [onStatus] status callback
   /// [onStateChanged] download state change callback
+  ///
+  /// The PLE table is downloaded **before** the main model. The main model file is the only marker of "downloaded"
+  /// (see [isModelDownloaded] / [getInterruptedDownloads]), so downloading the table first guarantees that a model
+  /// that exists locally also has its table, instead of a model that looks downloaded but cannot start.
   Future<DownloadResult> downloadModel({
     required String modelId,
     required String downloadUrl,
@@ -814,6 +985,8 @@ class ModelRepository {
     double? mmprojSizeGB,
     String? vocoderUrl,
     double? vocoderSizeGB,
+    String? pleUrl,
+    double? pleSizeGB,
     void Function(double progress)? onProgress,
     void Function(String status)? onStatus,
     void Function(DownloadState state)? onStateChanged,
@@ -831,12 +1004,34 @@ class ModelRepository {
     // Compute the total size and the weight of each part (used for the progress calculation)
     final hasMmproj = mmprojUrl != null && mmprojUrl.isNotEmpty;
     final hasVocoder = vocoderUrl != null && vocoderUrl.isNotEmpty;
+    final hasPle = pleUrl != null && pleUrl.isNotEmpty;
     final totalSize = (modelSizeGB ?? 1.0) 
         + (hasMmproj ? (mmprojSizeGB ?? 0.5) : 0)
-        + (hasVocoder ? (vocoderSizeGB ?? 0.3) : 0);
+        + (hasVocoder ? (vocoderSizeGB ?? 0.3) : 0)
+        + (hasPle ? (pleSizeGB ?? 1.0) : 0);
     final modelWeight = (modelSizeGB ?? 1.0) / totalSize;
     final mmprojWeight = hasMmproj ? (mmprojSizeGB ?? 0.5) / totalSize : 0.0;
     final vocoderWeight = hasVocoder ? (vocoderSizeGB ?? 0.3) / totalSize : 0.0;
+    final pleWeight = hasPle ? (pleSizeGB ?? 1.0) / totalSize : 0.0;
+
+    // Models split into weights + PLE table: download the table first (skipped when it is already complete)
+    int totalSizeBytes = 0;
+    double completedWeight = 0.0;
+    if (hasPle) {
+      final pleResult = await _downloadPleTable(
+        modelId: modelId,
+        pleUrl: pleUrl,
+        weight: pleWeight,
+        onProgress: onProgress,
+        onStatus: onStatus,
+        onStateChanged: onStateChanged,
+      );
+      if (!pleResult.success) return pleResult;
+      totalSizeBytes += pleResult.sizeBytes ?? 0;
+      completedWeight += pleWeight;
+    }
+    // Progress offset of the main model: everything downloaded before it
+    final mainOffset = completedWeight;
 
     // Create or get the download task
     var task = _downloadTasks[modelId];
@@ -851,9 +1046,9 @@ class ModelRepository {
     }
     
     // Set the callbacks (progress is adjusted to reflect the total progress)
-    final hasExtra = hasMmproj || hasVocoder;
+    final hasExtra = hasMmproj || hasVocoder || hasPle;
     task.onProgress = hasExtra 
-        ? (p) => onProgress?.call(p * modelWeight)
+        ? (p) => onProgress?.call(mainOffset + p * modelWeight)
         : onProgress;
     task.onStatus = (s) => onStatus?.call(hasExtra ? 'mainModelPrefix'.trParams({'status': s}) : s);
     task.onStateChanged = onStateChanged;
@@ -862,8 +1057,8 @@ class ModelRepository {
     final result = await task.start();
     if (!result.success) return result;
 
-    int totalSizeBytes = result.sizeBytes ?? 0;
-    double completedWeight = modelWeight;
+    totalSizeBytes += result.sizeBytes ?? 0;
+    completedWeight = mainOffset + modelWeight;
 
     // After the main model downloads successfully, download the mmproj right away (VLM models)
     if (hasMmproj) {
@@ -943,6 +1138,66 @@ class ModelRepository {
     
     return result;
   }
+
+  /// Download the external PLE (engram) table of a model (the stage that runs before the main model download)
+  ///
+  /// - Already present (complete file): returns success right away, so a retry never downloads it twice
+  /// - Resumable: an interrupted download continues from the `.download` temporary file
+  /// - [weight] is the share of the table in the total progress (the table is reported in `[0, weight]`)
+  /// - The task's own `completed` state is not forwarded: the model is not done yet, and reporting it would flash a
+  ///   "completed" state before the main model starts
+  /// - A cancelled result is returned unchanged so that callers still see `cancelled`; real failures are wrapped
+  Future<DownloadResult> _downloadPleTable({
+    required String modelId,
+    required String pleUrl,
+    required double weight,
+    void Function(double progress)? onProgress,
+    void Function(String status)? onStatus,
+    void Function(DownloadState state)? onStateChanged,
+  }) async {
+    final modelsDir = await getModelsDirectory();
+    final plePath = path.join(modelsDir, '$modelId$pleFileSuffix');
+
+    final existing = File(plePath);
+    if (await existing.exists()) {
+      return DownloadResult(
+        success: true,
+        filePath: plePath,
+        sizeBytes: await existing.length(),
+      );
+    }
+
+    onStatus?.call('downloadingEngramStatus'.tr);
+
+    // Reuse a task that is still in flight (paused / downloading) like the main model does, so that a retry resumes
+    // it instead of opening a second writer on the same temporary file
+    final pleTaskId = '$modelId-ple';
+    var pleTask = _downloadTasks[pleTaskId];
+    if (pleTask == null ||
+        pleTask.state == DownloadState.completed ||
+        pleTask.state == DownloadState.cancelled ||
+        pleTask.state == DownloadState.failed) {
+      pleTask = DownloadTask(
+        modelId: pleTaskId,
+        downloadUrl: pleUrl,
+        filePath: plePath,
+      );
+      _downloadTasks[pleTaskId] = pleTask;
+    }
+
+    pleTask.onProgress = (p) => onProgress?.call(p * weight);
+    pleTask.onStatus = (s) => onStatus?.call('engramPrefix'.trParams({'status': s}));
+    pleTask.onStateChanged = (state) {
+      if (state != DownloadState.completed) onStateChanged?.call(state);
+    };
+
+    final result = await pleTask.start();
+    if (result.success || result.cancelled) return result;
+    return DownloadResult(
+      success: false,
+      error: 'engramDownloadFailed'.trParams({'error': result.error ?? ''}),
+    );
+  }
   
   /// Download only the mmproj file (used when the main model exists but the mmproj is missing)
   Future<DownloadResult> downloadMmprojOnly({
@@ -1018,11 +1273,16 @@ class ModelRepository {
   
   /// Pause the download
   /// 
-  /// Pause the download tasks of the main model and the mmproj/vocoder together (if they exist)
+  /// Pause the download tasks of the main model and the mmproj/vocoder/PLE table together (if they exist)
   Future<void> pauseDownload(String modelId) async {
     final task = _downloadTasks[modelId];
     if (task != null && task.canPause) {
       await task.pause();
+    }
+    // Models split into weights + PLE table: also pause the table download task
+    final pleTask = _downloadTasks['$modelId-ple'];
+    if (pleTask != null && pleTask.canPause) {
+      await pleTask.pause();
     }
     // VL model: also pause the mmproj download task
     final mmprojTask = _downloadTasks['$modelId-mmproj'];
@@ -1043,6 +1303,12 @@ class ModelRepository {
   /// 1. main model paused -> resume the main model, then continue downloading the mmproj after it finishes
   /// 2. main model finished, mmproj paused -> resume the mmproj directly
   /// For TTS models, resuming the vocoder is supported in the same way
+  ///
+  /// For models split into weights + PLE table, [pleUrl] / [pleSizeGB] only keep the progress weights consistent with
+  /// [downloadModel] (the table is downloaded before the main model, so it is already complete whenever the main
+  /// model task exists). A paused table download has no main model task yet, and is resumed by calling
+  /// [downloadModel] again (it continues from the `.download` temporary file), which is what the callers do
+  /// whenever [getDownloadTask] returns no resumable task.
   Future<DownloadResult> resumeDownload({
     required String modelId,
     String? mmprojUrl,
@@ -1050,18 +1316,23 @@ class ModelRepository {
     double? mmprojSizeGB,
     String? vocoderUrl,
     double? vocoderSizeGB,
+    String? pleUrl,
+    double? pleSizeGB,
     void Function(double progress)? onProgress,
     void Function(String status)? onStatus,
     void Function(DownloadState state)? onStateChanged,
   }) async {
     final hasMmproj = mmprojUrl != null && mmprojUrl.isNotEmpty;
     final hasVocoder = vocoderUrl != null && vocoderUrl.isNotEmpty;
+    final hasPle = pleUrl != null && pleUrl.isNotEmpty;
     final totalSize = (modelSizeGB ?? 1.0) 
         + (hasMmproj ? (mmprojSizeGB ?? 0.5) : 0)
-        + (hasVocoder ? (vocoderSizeGB ?? 0.3) : 0);
+        + (hasVocoder ? (vocoderSizeGB ?? 0.3) : 0)
+        + (hasPle ? (pleSizeGB ?? 1.0) : 0);
     final modelWeight = (modelSizeGB ?? 1.0) / totalSize;
     final mmprojWeight = hasMmproj ? (mmprojSizeGB ?? 0.5) / totalSize : 0.0;
     final vocoderWeight = hasVocoder ? (vocoderSizeGB ?? 0.3) / totalSize : 0.0;
+    final pleWeight = hasPle ? (pleSizeGB ?? 1.0) / totalSize : 0.0;
 
     // Check whether there is a paused vocoder task (the scenario where the main model has finished and the vocoder was paused)
     final vocoderTaskId = '$modelId-vocoder';
@@ -1070,7 +1341,7 @@ class ModelRepository {
       onStateChanged?.call(DownloadState.downloading);
       onStatus?.call('resumingDownload'.tr);
 
-      existingVocoderTask.onProgress = (p) => onProgress?.call((modelWeight + mmprojWeight) + p * vocoderWeight);
+      existingVocoderTask.onProgress = (p) => onProgress?.call((pleWeight + modelWeight + mmprojWeight) + p * vocoderWeight);
       existingVocoderTask.onStatus = (s) => onStatus?.call('vocoderPrefix'.trParams({'status': s}));
       existingVocoderTask.onStateChanged = onStateChanged;
 
@@ -1090,7 +1361,7 @@ class ModelRepository {
       onStateChanged?.call(DownloadState.downloading);
       onStatus?.call('resumingDownload'.tr);
       
-      existingMmprojTask.onProgress = (p) => onProgress?.call(modelWeight + p * mmprojWeight);
+      existingMmprojTask.onProgress = (p) => onProgress?.call(pleWeight + modelWeight + p * mmprojWeight);
       existingMmprojTask.onStatus = (s) => onStatus?.call('visualProjectorPrefix'.trParams({'status': s}));
       existingMmprojTask.onStateChanged = onStateChanged;
       
@@ -1120,9 +1391,9 @@ class ModelRepository {
     }
     
     // Set the callbacks again (progress is adjusted to reflect the total progress)
-    final hasExtra = hasMmproj || hasVocoder;
+    final hasExtra = hasMmproj || hasVocoder || hasPle;
     task.onProgress = hasExtra 
-        ? (p) => onProgress?.call(p * modelWeight)
+        ? (p) => onProgress?.call(pleWeight + p * modelWeight)
         : onProgress;
     task.onStatus = (s) => onStatus?.call(hasExtra ? 'mainModelPrefix'.trParams({'status': s}) : s);
     task.onStateChanged = onStateChanged;
@@ -1131,7 +1402,12 @@ class ModelRepository {
     if (!result.success) return result;
 
     int totalSizeBytes = result.sizeBytes ?? 0;
-    double completedWeight = modelWeight;
+    if (hasPle) {
+      // The PLE table was downloaded before the main model: count it in the total size like the other parts
+      final plePath = await getPlePath(modelId);
+      if (plePath != null) totalSizeBytes += await File(plePath).length();
+    }
+    double completedWeight = pleWeight + modelWeight;
 
     // If the main model downloaded successfully and the mmproj must be downloaded
     if (hasMmproj) {
@@ -1217,12 +1493,19 @@ class ModelRepository {
   /// Cancel the download
   /// 
   /// After cancelling, the downloaded temporary files are deleted
-  /// Cancel the download tasks of the main model and the mmproj/vocoder together (if they exist)
+  /// Cancel the download tasks of the main model and the mmproj/vocoder/PLE table together (if they exist)
   Future<void> cancelDownload(String modelId) async {
     final task = _downloadTasks[modelId];
     if (task != null && task.canCancel) {
       await task.cancel();
       _downloadTasks.remove(modelId);
+    }
+    // Models split into weights + PLE table: also cancel the table download task
+    final pleTaskId = '$modelId-ple';
+    final pleTask = _downloadTasks[pleTaskId];
+    if (pleTask != null && pleTask.canCancel) {
+      await pleTask.cancel();
+      _downloadTasks.remove(pleTaskId);
     }
     // VL model: also cancel the mmproj download task
     final mmprojTaskId = '$modelId-mmproj';
@@ -1237,6 +1520,21 @@ class ModelRepository {
     if (vocoderTask != null && vocoderTask.canCancel) {
       await vocoderTask.cancel();
       _downloadTasks.remove(vocoderTaskId);
+    }
+
+    // The PLE table is downloaded before the main model: when the main model is not complete, a table that has
+    // already finished is only a leftover of this cancelled download, so delete it as well (the user asked for the
+    // downloaded data to be discarded). When the main model exists (e.g. only the mmproj was being downloaded)
+    // the table belongs to a complete model and must stay.
+    if (!await isModelDownloaded(modelId)) {
+      final plePath = await getPlePath(modelId);
+      if (plePath != null) {
+        try {
+          await File(plePath).delete();
+        } catch (e) {
+          _logger.warning('删除已取消下载的 PLE 文件失败: $plePath', e);
+        }
+      }
     }
   }
   
@@ -1258,6 +1556,20 @@ class ModelRepository {
       if (state == DownloadState.downloading || state == DownloadState.paused) {
         active[entry.key] = entry.value;
       }
+    }
+
+    // A model that is still downloading its PLE table has no main model task yet (the table is downloaded first).
+    // Expose the table task under the model id as well, so that views keyed by the model id (the model list, the
+    // headless API) see the model as downloading / paused instead of idle during this long stage.
+    for (final entry in _downloadTasks.entries) {
+      final task = entry.value;
+      if (!task.filePath.endsWith(pleFileSuffix)) continue;
+      if (task.state != DownloadState.downloading &&
+          task.state != DownloadState.paused) {
+        continue;
+      }
+      final modelId = entry.key.substring(0, entry.key.length - '-ple'.length);
+      active.putIfAbsent(modelId, () => task);
     }
     return active;
   }
@@ -1282,6 +1594,8 @@ class ModelRepository {
     double? mmprojSizeGB,
     String? vocoderUrl,
     double? vocoderSizeGB,
+    String? pleUrl,
+    double? pleSizeGB,
   }) async {
     try {
       final statePath = await _getDownloadStatePath();
@@ -1306,6 +1620,8 @@ class ModelRepository {
         'mmprojSizeGB': mmprojSizeGB,
         'vocoderUrl': vocoderUrl,
         'vocoderSizeGB': vocoderSizeGB,
+        'pleUrl': pleUrl,
+        'pleSizeGB': pleSizeGB,
         'savedAt': DateTime.now().toIso8601String(),
       };
 
@@ -1395,7 +1711,7 @@ class ModelRepository {
     }
   }
 
-  /// Delete a model (also deletes the associated mmproj / vocoder files)
+  /// Delete a model (also deletes the associated mmproj / vocoder / PLE table files)
   Future<bool> deleteModel(String modelId, {String? vocoderUrl}) async {
     final modelPath = await getModelPath(modelId);
     if (modelPath == null) return false;
@@ -1407,6 +1723,12 @@ class ModelRepository {
       final mmprojPath = await getMmprojPath(modelId);
       if (mmprojPath != null) {
         await File(mmprojPath).delete();
+      }
+
+      // Delete the associated PLE table file (models split into weights + table, such as unsloth Qwen4)
+      final plePath = await getPlePath(modelId);
+      if (plePath != null) {
+        await File(plePath).delete();
       }
 
       // Delete the associated vocoder file (TTS models)
@@ -2216,6 +2538,12 @@ class ModelSource {
   final String? vocoderUrl;
   final double? vocoderSizeGB;
 
+  // External per-layer embedding (PLE / "engram") table of a model that ships as "weights + table" (such as the
+  // unsloth Qwen4 GGUFs, whose second file holds only the table). It is stored next to the model
+  // (see [ModelRepository.pleFileSuffix]) and passed to llama-server with `--ple`.
+  final String? pleUrl;
+  final double? pleSizeGB;
+
   const ModelSource({
     required this.id,
     required this.name,
@@ -2239,6 +2567,8 @@ class ModelSource {
     this.mmprojSizeGB,
     this.vocoderUrl,
     this.vocoderSizeGB,
+    this.pleUrl,
+    this.pleSizeGB,
   });
 
   /// Whether an mmproj file is needed (VLM models)
@@ -2247,8 +2577,12 @@ class ModelSource {
   /// Whether a vocoder file is needed (TTS models)
   bool get needsVocoder => vocoderUrl != null && vocoderUrl!.isNotEmpty;
 
-  /// Total download size (main model + mmproj + vocoder)
-  double get totalSizeGB => sizeGB + (mmprojSizeGB ?? 0) + (vocoderSizeGB ?? 0);
+  /// Whether an external PLE (engram) table file is needed (models split into weights + table)
+  bool get needsPle => pleUrl != null && pleUrl!.isNotEmpty;
+
+  /// Total download size (main model + mmproj + vocoder + PLE table)
+  double get totalSizeGB =>
+      sizeGB + (mmprojSizeGB ?? 0) + (vocoderSizeGB ?? 0) + (pleSizeGB ?? 0);
 
   /// Create a ModelSource from JSON
   factory ModelSource.fromJson(Map<String, dynamic> json, {String? mirror}) {
@@ -2265,6 +2599,11 @@ class ModelSource {
     String? vocoderUrl = json['vocoderUrl'] as String?;
     if (vocoderUrl != null && mirror != null) {
       vocoderUrl = vocoderUrl.replaceAll('{mirror}', mirror);
+    }
+
+    String? pleUrl = json['pleUrl'] as String?;
+    if (pleUrl != null && mirror != null) {
+      pleUrl = pleUrl.replaceAll('{mirror}', mirror);
     }
 
     // The old schema put the vision capability in `capabilities.vision`, while the new version expresses it by whether the
@@ -2302,6 +2641,8 @@ class ModelSource {
       mmprojSizeGB: (json['mmprojSizeGB'] as num?)?.toDouble(),
       vocoderUrl: vocoderUrl,
       vocoderSizeGB: (json['vocoderSizeGB'] as num?)?.toDouble(),
+      pleUrl: pleUrl,
+      pleSizeGB: (json['pleSizeGB'] as num?)?.toDouble(),
     );
   }
 
