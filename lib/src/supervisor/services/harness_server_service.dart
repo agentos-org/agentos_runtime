@@ -10,6 +10,7 @@ import 'package:path/path.dart' as path;
 import '../../host/runtime_host.dart';
 import '../../logging/app_logger.dart';
 import '../process_registry.dart';
+import 'service_log_file.dart';
 
 /// Harness sidecar status
 enum HarnessServerState { stopped, starting, running, error }
@@ -67,6 +68,9 @@ class HarnessServerService {
   static final Logger _logger = AppLogger.harnessServer;
   static const int defaultPort = 9538;
   static const String defaultBundleId = 'com.litevar.agentosHarness';
+
+  /// Sub-directory / file prefix of the sidecar log under the service log root.
+  static const String logName = 'harness_server';
   static final String _sharedAppOpenToolBrokerToken =
       _createInternalBearerToken();
 
@@ -102,6 +106,10 @@ class HarnessServerService {
   ///
   /// When the port is occupied by another process it fails directly and does not actively kill unknown processes; this way the optional Harness
   /// integration does not affect the host or the services of other apps.
+  ///
+  /// Everything the sidecar writes to stdout/stderr, plus the host's own
+  /// lifecycle lines, is mirrored to `<service log dir>/harness_server_<date>.log`
+  /// (see [logName]) next to the liteagent and opentool service logs.
   Future<HarnessServerStartResult> startServer({
     int? port,
     required int gatewayPort,
@@ -120,6 +128,43 @@ class HarnessServerService {
     }
 
     _currentPort = port ?? defaultPort;
+    // Opened before anything can fail so that startup problems (missing
+    // bundle, occupied port) also land in the service log folder. On success
+    // the process exit handler owns closing it.
+    final logFile = await _openServiceLog();
+    try {
+      final result = await _launchServer(
+        gatewayPort: gatewayPort,
+        nodeBin: nodeBin,
+        adminApiUrl: adminApiUrl,
+        toolkitEnabled: toolkitEnabled,
+        logFile: logFile,
+      );
+      if (!result.success) {
+        logFile?.writeLine(
+          'Harness server failed to start: ${result.error}',
+          stream: 'host',
+        );
+        await logFile?.close();
+      }
+      return result;
+    } catch (error) {
+      logFile?.writeLine(
+        'Harness server failed to start: $error',
+        stream: 'host',
+      );
+      await logFile?.close();
+      rethrow;
+    }
+  }
+
+  Future<HarnessServerStartResult> _launchServer({
+    required int gatewayPort,
+    required String? nodeBin,
+    required String? adminApiUrl,
+    required bool toolkitEnabled,
+    required ServiceLogFile? logFile,
+  }) async {
     final bundle = await _findBundle();
     if (bundle == null) {
       const error = 'Harness server bundle not found';
@@ -161,17 +206,8 @@ class HarnessServerService {
       ),
     );
 
-    final dataRoot = RuntimeEnv.isBound
-        ? RuntimeEnv.dataDir
-        : path.join(Directory.current.path, '.agentos', 'data');
-    final dataDir = path.join(dataRoot, 'harness');
-    const logName = 'harness_server';
-    final logDir = RuntimeEnv.isBound
-        ? (RuntimeEnv.serviceLogDir(logName) ??
-              path.join(dataRoot, 'logs', logName))
-        : path.join(dataRoot, 'logs', logName);
+    final dataDir = path.join(_resolveDataRoot(), 'harness');
     await Directory(dataDir).create(recursive: true);
-    await Directory(logDir).create(recursive: true);
 
     if (!Platform.isWindows) {
       await _ensureExecutable(bundle.binaryPath);
@@ -276,31 +312,56 @@ class HarnessServerService {
       processType: ProcessType.harnessServer,
     );
 
-    process.stdout
-        .transform(utf8.decoder)
-        .listen((data) => _routeProcessLog(data, isError: false));
-    process.stderr
-        .transform(utf8.decoder)
-        .listen((data) => _routeProcessLog(data, isError: true));
+    final stdoutDone = _listenToProcessOutput(
+      process.stdout,
+      isError: false,
+      logFile: logFile,
+    );
+    final stderrDone = _listenToProcessOutput(
+      process.stderr,
+      isError: true,
+      logFile: logFile,
+    );
     _processExitCleanup = process.exitCode.then((code) async {
       await ProcessRegistry.instance.unregisterProcess(process.pid);
-      if (_serverProcess != process) return;
-      _serverProcess = null;
-      _isRunning = false;
-      _emitStatus(
-        HarnessServerStatus(
-          state: HarnessServerState.stopped,
-          message: 'Harness server exited with code $code',
-          port: _currentPort,
-        ),
-      );
+      try {
+        if (_serverProcess == process) {
+          _serverProcess = null;
+          _isRunning = false;
+          _emitStatus(
+            HarnessServerStatus(
+              state: HarnessServerState.stopped,
+              message: 'Harness server exited with code $code',
+              port: _currentPort,
+            ),
+          );
+        }
+      } finally {
+        // Let the last buffered output reach the log before the file is
+        // closed; a stuck pipe must not delay shutdown for more than a moment.
+        await Future.wait<void>([
+          stdoutDone,
+          stderrDone,
+        ]).timeout(const Duration(seconds: 2), onTimeout: () => const <void>[]);
+        logFile?.writeLine(
+          'Harness server exited with code $code (pid=${process.pid})',
+          stream: 'host',
+        );
+        await logFile?.close();
+      }
     });
 
     _logger.info('启动 Harness server (pid=${process.pid}, port=$_currentPort)');
+    logFile?.writeLine(
+      'Starting Harness server (pid=${process.pid}, port=$_currentPort, '
+      'bundle=${bundle.rootPath})',
+      stream: 'host',
+    );
     final ready = await _waitForServerReady(process);
     if (!ready) {
       const error = 'Harness server did not become ready';
       _logger.warning(error);
+      logFile?.writeLine(error, stream: 'host');
       _emitStatus(
         HarnessServerStatus(
           state: HarnessServerState.error,
@@ -313,6 +374,10 @@ class HarnessServerService {
     }
 
     _isRunning = true;
+    logFile?.writeLine(
+      'Harness server is ready (pid=${process.pid}, port=$_currentPort)',
+      stream: 'host',
+    );
     _emitStatus(
       HarnessServerStatus(
         state: HarnessServerState.running,
@@ -581,15 +646,65 @@ class HarnessServerService {
     // state directory, and the installed bundle must remain read-only.
   }
 
-  void _routeProcessLog(String data, {required bool isError}) {
-    for (final line in data.split('\n')) {
-      final trimmed = line.trim();
-      if (trimmed.isEmpty) continue;
-      if (isError) {
-        _logger.warning(trimmed);
-      } else {
-        _logger.fine(trimmed);
-      }
+  String _resolveDataRoot() => RuntimeEnv.isBound
+      ? RuntimeEnv.dataDir
+      : path.join(Directory.current.path, '.agentos', 'data');
+
+  /// Same folder convention as the liteagent / opentool services:
+  /// `<service log root>/harness_server`.
+  String _resolveLogDir() {
+    final fallback = path.join(_resolveDataRoot(), 'logs', logName);
+    return RuntimeEnv.isBound
+        ? (RuntimeEnv.serviceLogDir(logName) ?? fallback)
+        : fallback;
+  }
+
+  /// Opens `<log dir>/harness_server_YYYY-MM-DD.log`. A log that cannot be
+  /// opened is reported and skipped; it never blocks the sidecar.
+  Future<ServiceLogFile?> _openServiceLog() async {
+    final logDir = _resolveLogDir();
+    final logFile = ServiceLogFile(directory: logDir, name: logName);
+    try {
+      await logFile.open();
+      return logFile;
+    } catch (error) {
+      _logger.warning('Harness 日志文件无法创建 ($logDir): $error');
+      return null;
+    }
+  }
+
+  /// Routes one output stream of the sidecar line by line.
+  ///
+  /// Returns a future that completes when the stream is done, so the exit
+  /// handler can wait for the last buffered lines.
+  Future<void> _listenToProcessOutput(
+    Stream<List<int>> stream, {
+    required bool isError,
+    required ServiceLogFile? logFile,
+  }) {
+    return stream
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen(
+          (line) => _routeProcessLine(line, isError: isError, logFile: logFile),
+        )
+        .asFuture<void>()
+        .catchError((Object _) {});
+  }
+
+  void _routeProcessLine(
+    String line, {
+    required bool isError,
+    required ServiceLogFile? logFile,
+  }) {
+    final trimmed = line.trim();
+    if (trimmed.isEmpty) return;
+    // Indentation is kept in the file so stack traces stay readable.
+    logFile?.writeLine(line.trimRight(), stream: isError ? 'stderr' : 'stdout');
+    if (isError) {
+      _logger.warning(trimmed);
+    } else {
+      _logger.fine(trimmed);
     }
   }
 
