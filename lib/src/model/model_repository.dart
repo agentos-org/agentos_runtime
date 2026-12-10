@@ -7,6 +7,7 @@ import 'package:path/path.dart' as path;
 
 import 'compatibility/compatibility_evaluator.dart';
 import 'compatibility/memory_estimator.dart';
+import 'model_mirrors.dart';
 import 'model_provider.dart';
 import '../host/runtime_host.dart';
 import '../i18n/runtime_i18n.dart';
@@ -184,11 +185,17 @@ enum DownloadState {
 /// stalls or drops mid-body, HTTP 429 / 5xx) are retried automatically with increasing delays. Every retry continues
 /// from the `.download` temporary file with a Range request, so nothing is downloaded twice. Permanent failures
 /// (such as HTTP 404 / 403 or a full disk) fail right away.
+///
+/// A file may be offered by several sources ([downloadUrl] plus [fallbackUrls]). A source is given up when its retry
+/// budget is used up without meaningful progress, or on a permanent error of that source; the task then continues the
+/// same temporary file from the next source (wrapping around). The download only fails when every source failed one
+/// after another, and the error names all of them. See [ModelMirrors] for how the alternatives are derived.
 class DownloadTask {
-  /// Delays before the successive automatic retries; its length is the maximum number of consecutive retries.
+  /// Delays before the successive automatic retries of one source; its length is the maximum number of consecutive
+  /// retries on that source.
   ///
-  /// The counter is reset as soon as data flows again, so a long download survives many separated hiccups, while a
-  /// persistent outage still fails after about 17 seconds (three retries).
+  /// The counter is refilled once an attempt moves [meaningfulProgressBytes], so a long download survives many
+  /// separated hiccups, while a source that stays down is given up after about 17 seconds (three retries).
   static const List<Duration> defaultRetryDelays = [
     Duration(seconds: 2),
     Duration(seconds: 5),
@@ -198,20 +205,45 @@ class DownloadTask {
   /// Longest wait for the response headers or for the next chunk of data before the attempt counts as stalled
   static const Duration defaultStallTimeout = Duration(seconds: 60);
 
+  /// Bytes one attempt must deliver before the failure counters are reset.
+  ///
+  /// Resetting on the very first chunk would let a source that sends a few kilobytes and then drops the connection
+  /// restart its budget forever, so such a source would never be failed over. 256 KiB is a few seconds of data on
+  /// even a slow link, yet far above what a source that is merely hiccuping delivers before it drops.
+  static const int defaultMeaningfulProgressBytes = 256 * 1024;
+
   final String modelId;
+
+  /// Primary source of the file (the first entry of the source list)
   final String downloadUrl;
   final String filePath;
   final String tempPath;
 
   final List<Duration> _retryDelays;
   final Duration _stallTimeout;
+  final int _meaningfulProgressBytes;
+
+  /// All sources in priority order: [downloadUrl] first, then the distinct fallback URLs
+  final List<String> _sources;
+
+  /// Index into [_sources] of the source in use; kept across pause / resume so a working source stays in use
+  int _sourceIndex = 0;
+
+  /// Number of sources that failed one after another without meaningful progress
+  int _failedSources = 0;
+
+  /// Last failure message of each source index, reported when every source failed
+  final Map<int, String> _sourceErrors = {};
+
+  /// Bytes received by the current attempt
+  int _attemptBytes = 0;
 
   DownloadState _state = DownloadState.idle;
   int _downloadedBytes = 0;
   int _totalBytes = 0;
   String? _error;
 
-  /// Number of consecutive automatic retries used so far
+  /// Number of consecutive automatic retries used so far on the current source
   int _retryCount = 0;
 
   /// Identifies the current chain of attempts. [start] bumps it, so a delayed retry or a late callback that belongs
@@ -228,16 +260,40 @@ class DownloadTask {
   void Function(String status)? onStatus;
   void Function(DownloadState state)? onStateChanged;
   
-  /// [retryDelays] / [stallTimeout] override the defaults (mainly for tests).
+  /// [fallbackUrls] are other sources of the same file, tried in order when [downloadUrl] keeps failing;
+  /// [initialSourceIndex] picks the source to begin with (an index into `[downloadUrl, ...fallbackUrls]`, so a model
+  /// made of several files can start its next file on the source that just worked).
+  ///
+  /// [retryDelays] / [stallTimeout] / [meaningfulProgressBytes] override the defaults (mainly for tests).
   DownloadTask({
     required this.modelId,
     required this.downloadUrl,
+    List<String> fallbackUrls = const [],
+    int initialSourceIndex = 0,
     required this.filePath,
     List<Duration>? retryDelays,
     Duration? stallTimeout,
+    int? meaningfulProgressBytes,
   })  : tempPath = '$filePath.download',
         _retryDelays = retryDelays ?? defaultRetryDelays,
-        _stallTimeout = stallTimeout ?? defaultStallTimeout;
+        _stallTimeout = stallTimeout ?? defaultStallTimeout,
+        _meaningfulProgressBytes =
+            meaningfulProgressBytes ?? defaultMeaningfulProgressBytes,
+        _sources = <String>{downloadUrl, ...fallbackUrls}.toList(growable: false) {
+    _sourceIndex = initialSourceIndex.clamp(0, _sources.length - 1);
+  }
+
+  /// Index of the source in use (0 is the primary [downloadUrl])
+  int get sourceIndex => _sourceIndex;
+
+  /// URL of the source in use
+  String get currentUrl => _sources[_sourceIndex];
+
+  /// Host of the source in use (what a status text or a log line should name)
+  String get currentHost => _hostOf(_sources[_sourceIndex]);
+
+  /// Number of sources this task can use
+  int get sourceCount => _sources.length;
   
   /// Current state
   DownloadState get state => _state;
@@ -277,6 +333,8 @@ class DownloadTask {
     _completer = Completer<DownloadResult>();
     _error = null;
     _retryCount = 0;
+    _failedSources = 0;
+    _sourceErrors.clear();
     final generation = ++_generation;
     
     _setState(DownloadState.downloading);
@@ -298,12 +356,30 @@ class DownloadTask {
     return false;
   }
 
+  /// Whether the response is a web page (never the case for a model file)
+  static bool _isHtmlResponse(HttpClientResponse response) {
+    try {
+      return response.headers.contentType?.mimeType == 'text/html';
+    } catch (_) {
+      // An unparsable Content-Type header is not a reason to reject the download
+      return false;
+    }
+  }
+
+  /// Host name of a source URL, used in status texts and error messages
+  static String _hostOf(String url) {
+    final host = Uri.tryParse(url)?.host ?? '';
+    return host.isEmpty ? url : host;
+  }
+
   /// Run one download attempt: connect, then stream the body into the temporary file
   ///
   /// Returns once the attempt has been set up (the body keeps streaming in the background). The final outcome is
   /// delivered through [_completer]; failures go through [_onAttemptFailed], which decides whether to retry.
   Future<void> _attempt(int generation) async {
     try {
+      _attemptBytes = 0;
+
       // Check whether a partially downloaded file exists (resumable download)
       final tempFile = File(tempPath);
       if (await tempFile.exists()) {
@@ -317,7 +393,7 @@ class DownloadTask {
       _httpClient!.connectionTimeout = const Duration(seconds: 30);
       _httpClient!.userAgent = 'AgentOS-Desktop/1.0 (Flutter)';
       
-      final request = await _httpClient!.getUrl(Uri.parse(downloadUrl));
+      final request = await _httpClient!.getUrl(Uri.parse(_sources[_sourceIndex]));
       request.headers.set('Accept', '*/*');
       request.followRedirects = true;
       request.maxRedirects = 5;
@@ -338,6 +414,23 @@ class DownloadTask {
         return;
       }
       
+      // A mirror may answer with a web page (notice, interstitial, error page) and a success status. A model file is
+      // never HTML, and writing the page into the temporary file would corrupt the model.
+      if ((response.statusCode == 200 || response.statusCode == 206) &&
+          _isHtmlResponse(response)) {
+        try {
+          (await response.detachSocket()).destroy();
+        } catch (_) {}
+        await _onAttemptFailed(
+          generation,
+          'downloadFailedError'.trParams({
+            'error': 'the server returned a web page instead of the file',
+          }),
+          transient: false,
+        );
+        return;
+      }
+
       // Check the response status
       if (response.statusCode == 200) {
         // Full download
@@ -351,7 +444,24 @@ class DownloadTask {
           // Format: bytes start-end/total
           final match = RegExp(r'bytes \d+-\d+/(\d+)').firstMatch(contentRange);
           if (match != null) {
-            _totalBytes = int.parse(match.group(1)!);
+            final total = int.parse(match.group(1)!);
+            // The partial file came from a source that reported another size: this source serves another revision
+            // of the file, and its bytes cannot continue the partial file
+            if (_totalBytes > 0 && total != _totalBytes) {
+              try {
+                (await response.detachSocket()).destroy();
+              } catch (_) {}
+              await _onAttemptFailed(
+                generation,
+                'downloadFailedError'.trParams({
+                  'error':
+                      'file size differs between sources (expected $_totalBytes bytes, this source has $total bytes)',
+                }),
+                transient: false,
+              );
+              return;
+            }
+            _totalBytes = total;
           }
         }
         _fileSink = tempFile.openWrite(mode: FileMode.append);
@@ -388,8 +498,13 @@ class DownloadTask {
           
           _fileSink?.add(chunk);
           _downloadedBytes += chunk.length;
-          // Data is flowing again: only consecutive failures count towards the retry limit
-          _retryCount = 0;
+          _attemptBytes += chunk.length;
+          // Real progress was made: only failures without it count towards the retry limit and towards giving up on
+          // a source (a trickle of a few bytes before every drop does not)
+          if (_attemptBytes >= _meaningfulProgressBytes) {
+            _retryCount = 0;
+            _failedSources = 0;
+          }
           
           if (_totalBytes > 0) {
             onProgress?.call(progress);
@@ -442,9 +557,15 @@ class DownloadTask {
     }
   }
 
-  /// Handle a failed attempt: retry after a delay when the failure is transient and retries are left, otherwise fail
+  /// Handle a failed attempt
   ///
-  /// [message] is the error reported when the task finally gives up.
+  /// 1. A transient failure with retries left on the current source: retry it after a delay.
+  /// 2. Otherwise the current source is given up (retry budget used up, or a permanent error of that source): continue
+  ///    the same temporary file from the next source, wrapping around, as long as some source has not yet failed in
+  ///    this round.
+  /// 3. Only when every source failed one after another does the task fail.
+  ///
+  /// [message] describes this failure; it becomes (part of) the error reported when the task finally gives up.
   Future<void> _onAttemptFailed(
     int generation,
     String message, {
@@ -454,6 +575,8 @@ class DownloadTask {
     if (generation != _generation || _state != DownloadState.downloading) return;
     
     await _cleanup();
+
+    _sourceErrors[_sourceIndex] = message;
     
     if (transient && _retryCount < _retryDelays.length) {
       final delay = _retryDelays[_retryCount];
@@ -471,9 +594,39 @@ class DownloadTask {
       await _attempt(generation);
       return;
     }
-    
+
+    // The current source is exhausted
+    _failedSources++;
+    if (_failedSources < _sources.length) {
+      final failedHost = _hostOf(_sources[_sourceIndex]);
+      _sourceIndex = (_sourceIndex + 1) % _sources.length;
+      _retryCount = 0;
+      final nextHost = _hostOf(_sources[_sourceIndex]);
+      ModelRepository._logger.warning(
+        '模型 $modelId 下载源 $failedHost 不可用 ($message)，切换到备用源 $nextHost '
+        '(${_sourceIndex + 1}/${_sources.length})，已下载 $_downloadedBytes 字节',
+      );
+      onStatus?.call('downloadSwitchingSource'.trParams({
+        'host': nextHost,
+        'current': '${_sourceIndex + 1}',
+        'total': '${_sources.length}',
+      }));
+
+      await _attempt(generation);
+      return;
+    }
+
     _setState(DownloadState.failed);
-    _error = message;
+    _error = _sources.length == 1
+        ? message
+        : 'downloadAllSourcesFailed'.trParams({
+            'sources': _sources.map(_hostOf).join(', '),
+            'error': message,
+          });
+    ModelRepository._logger.severe(
+      '模型 $modelId 所有下载源均失败: '
+      '${[for (final e in _sourceErrors.entries) '${_hostOf(_sources[e.key])}: ${e.value}'].join(' | ')}',
+    );
     if (!_completer!.isCompleted) {
       _completer!.complete(DownloadResult(success: false, error: _error));
     }
@@ -959,10 +1112,36 @@ class ModelRepository {
            lowerName.contains('clip');
   }
 
+  /// Create a download task for [url] that can fail over to the other sources [ModelMirrors] knows for it.
+  ///
+  /// [preferredHost] starts the task on the source with that host when it is one of the candidates, so that the next
+  /// file of a model begins on the source that just served the previous file instead of retrying a failing one.
+  DownloadTask _newDownloadTask({
+    required String modelId,
+    required String url,
+    required String filePath,
+    String? preferredHost,
+  }) {
+    final sources = ModelMirrors.candidateUrls(url);
+    var sourceIndex = 0;
+    if (preferredHost != null) {
+      final index = sources.indexWhere((s) => Uri.tryParse(s)?.host == preferredHost);
+      if (index > 0) sourceIndex = index;
+    }
+    return DownloadTask(
+      modelId: modelId,
+      downloadUrl: sources.first,
+      fallbackUrls: sources.sublist(1),
+      initialSourceIndex: sourceIndex,
+      filePath: filePath,
+    );
+  }
+
   /// Download a model
   /// 
   /// [modelId] model ID
-  /// [downloadUrl] download address
+  /// [downloadUrl] download address (when it is a Hugging Face style URL, the backup sources of [ModelMirrors] are
+  /// used automatically if it keeps failing)
   /// [mmprojUrl] download address of the mmproj file (needed by VLM models)
   /// [modelSizeGB] size of the main model (used to compute the total progress)
   /// [mmprojSizeGB] size of the mmproj file (used to compute the total progress)
@@ -1017,6 +1196,9 @@ class ModelRepository {
     // Models split into weights + PLE table: download the table first (skipped when it is already complete)
     int totalSizeBytes = 0;
     double completedWeight = 0.0;
+    // Host of the source that served the previous file of this model: the next file starts there, so a source that
+    // just failed over is not tried (and waited for) again for every file
+    String? preferredHost;
     if (hasPle) {
       final pleResult = await _downloadPleTable(
         modelId: modelId,
@@ -1029,6 +1211,7 @@ class ModelRepository {
       if (!pleResult.success) return pleResult;
       totalSizeBytes += pleResult.sizeBytes ?? 0;
       completedWeight += pleWeight;
+      preferredHost = _downloadTasks['$modelId-ple']?.currentHost;
     }
     // Progress offset of the main model: everything downloaded before it
     final mainOffset = completedWeight;
@@ -1037,10 +1220,11 @@ class ModelRepository {
     var task = _downloadTasks[modelId];
     if (task == null || task.state == DownloadState.completed || 
         task.state == DownloadState.cancelled || task.state == DownloadState.failed) {
-      task = DownloadTask(
+      task = _newDownloadTask(
         modelId: modelId,
-        downloadUrl: downloadUrl,
+        url: downloadUrl,
         filePath: filePath,
+        preferredHost: preferredHost,
       );
       _downloadTasks[modelId] = task;
     }
@@ -1059,6 +1243,7 @@ class ModelRepository {
 
     totalSizeBytes += result.sizeBytes ?? 0;
     completedWeight = mainOffset + modelWeight;
+    preferredHost = task.currentHost;
 
     // After the main model downloads successfully, download the mmproj right away (VLM models)
     if (hasMmproj) {
@@ -1068,10 +1253,11 @@ class ModelRepository {
       final mmprojFilePath = path.join(modelsDir, mmprojFileName);
       
       final mmprojTaskId = '$modelId-mmproj';
-      final mmprojTask = DownloadTask(
+      final mmprojTask = _newDownloadTask(
         modelId: mmprojTaskId,
-        downloadUrl: mmprojUrl,
+        url: mmprojUrl,
         filePath: mmprojFilePath,
+        preferredHost: preferredHost,
       );
       _downloadTasks[mmprojTaskId] = mmprojTask;
       
@@ -1091,6 +1277,7 @@ class ModelRepository {
       }
       totalSizeBytes += mmprojResult.sizeBytes ?? 0;
       completedWeight += mmprojWeight;
+      preferredHost = mmprojTask.currentHost;
     }
 
     // After the main model (+mmproj) downloads successfully, download the vocoder right away (TTS models)
@@ -1104,10 +1291,11 @@ class ModelRepository {
       final vocoderFilePath = path.join(modelsDir, '$modelId-vocoder.gguf');
 
       final vocoderTaskId = '$modelId-vocoder';
-      final vocoderTask = DownloadTask(
+      final vocoderTask = _newDownloadTask(
         modelId: vocoderTaskId,
-        downloadUrl: vocoderUrl,
+        url: vocoderUrl,
         filePath: vocoderFilePath,
+        preferredHost: preferredHost,
       );
       _downloadTasks[vocoderTaskId] = vocoderTask;
 
@@ -1177,9 +1365,9 @@ class ModelRepository {
         pleTask.state == DownloadState.completed ||
         pleTask.state == DownloadState.cancelled ||
         pleTask.state == DownloadState.failed) {
-      pleTask = DownloadTask(
+      pleTask = _newDownloadTask(
         modelId: pleTaskId,
-        downloadUrl: pleUrl,
+        url: pleUrl,
         filePath: plePath,
       );
       _downloadTasks[pleTaskId] = pleTask;
@@ -1220,9 +1408,9 @@ class ModelRepository {
     
     // Create a new mmproj download task (the connection of the old task has been closed)
     final mmprojTaskId = '$modelId-mmproj';
-    final mmprojTask = DownloadTask(
+    final mmprojTask = _newDownloadTask(
       modelId: mmprojTaskId,
-      downloadUrl: mmprojUrl,
+      url: mmprojUrl,
       filePath: mmprojFilePath,
     );
     _downloadTasks[mmprojTaskId] = mmprojTask;
@@ -1257,9 +1445,9 @@ class ModelRepository {
     onStatus?.call('downloadingVocoderStatus'.tr);
 
     final vocoderTaskId = '$modelId-vocoder';
-    final vocoderTask = DownloadTask(
+    final vocoderTask = _newDownloadTask(
       modelId: vocoderTaskId,
-      downloadUrl: vocoderUrl,
+      url: vocoderUrl,
       filePath: vocoderFilePath,
     );
     _downloadTasks[vocoderTaskId] = vocoderTask;
@@ -1418,10 +1606,11 @@ class ModelRepository {
       if (!await File(mmprojFilePath).exists()) {
         onStatus?.call('downloadingVisualProjectorStatus'.tr);
         
-        final mmprojTask = DownloadTask(
+        final mmprojTask = _newDownloadTask(
           modelId: mmprojTaskId,
-          downloadUrl: mmprojUrl,
+          url: mmprojUrl,
           filePath: mmprojFilePath,
+          preferredHost: task.currentHost,
         );
         _downloadTasks[mmprojTaskId] = mmprojTask;
         
@@ -1454,10 +1643,11 @@ class ModelRepository {
       if (await getVocoderPath(modelId, vocoderUrl: vocoderUrl) == null) {
         onStatus?.call('downloadingVocoderStatus'.tr);
 
-        final vocoderTask = DownloadTask(
+        final vocoderTask = _newDownloadTask(
           modelId: vocoderTaskId,
-          downloadUrl: vocoderUrl,
+          url: vocoderUrl,
           filePath: vocoderFilePath,
+          preferredHost: task.currentHost,
         );
         _downloadTasks[vocoderTaskId] = vocoderTask;
 
