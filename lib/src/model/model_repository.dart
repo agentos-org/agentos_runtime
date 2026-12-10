@@ -356,6 +356,13 @@ class DownloadTask {
     return false;
   }
 
+  /// Whether [e] says this source cannot be reached securely: a TLS handshake or certificate failure
+  ///
+  /// It comes from the path to that host (a blocked or intercepted CDN, an untrusted certificate chain, a wrong
+  /// system clock) and repeats until something outside the app changes, so waiting and retrying the same source only
+  /// wastes time when another source is available.
+  static bool _isSourceLevelError(Object e) => e is TlsException;
+
   /// Whether the response is a web page (never the case for a model file)
   static bool _isHtmlResponse(HttpClientResponse response) {
     try {
@@ -543,6 +550,7 @@ class DownloadTask {
             generation,
             'downloadFailedError'.trParams({'error': '$e'}),
             transient: _isTransientError(e),
+            preferNextSource: _isSourceLevelError(e),
           ));
         },
         cancelOnError: true,
@@ -553,6 +561,7 @@ class DownloadTask {
         generation,
         'downloadFailedError'.trParams({'error': '$e'}),
         transient: _isTransientError(e),
+        preferNextSource: _isSourceLevelError(e),
       );
     }
   }
@@ -566,10 +575,13 @@ class DownloadTask {
   /// 3. Only when every source failed one after another does the task fail.
   ///
   /// [message] describes this failure; it becomes (part of) the error reported when the task finally gives up.
+  /// With [preferNextSource] (a failure of the path to the source, see [_isSourceLevelError]) step 1 is skipped when
+  /// another source exists; a task with a single source still retries it.
   Future<void> _onAttemptFailed(
     int generation,
     String message, {
     required bool transient,
+    bool preferNextSource = false,
   }) async {
     // A newer start() or a pause() / cancel() took over: whatever this attempt reports is obsolete
     if (generation != _generation || _state != DownloadState.downloading) return;
@@ -578,7 +590,10 @@ class DownloadTask {
 
     _sourceErrors[_sourceIndex] = message;
     
-    if (transient && _retryCount < _retryDelays.length) {
+    final retrySameSource = transient &&
+        _retryCount < _retryDelays.length &&
+        !(preferNextSource && _sources.length > 1);
+    if (retrySameSource) {
       final delay = _retryDelays[_retryCount];
       _retryCount++;
       onStatus?.call('downloadRetrying'.trParams({

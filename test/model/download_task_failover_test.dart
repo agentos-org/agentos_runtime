@@ -300,6 +300,90 @@ void main() {
       expectDownloadedFileIs(data);
     });
 
+    group('TLS handshake failures', () {
+      late ServerSocket notTls;
+      late List<Socket> accepted;
+
+      /// An endpoint that answers a TLS ClientHello with plain text, so that an `https://` client fails its handshake
+      /// (a stand-in for a blocked / intercepted CDN or a bad certificate chain).
+      String brokenTlsUrl([String file = 'model.gguf']) => 'https://127.0.0.1:${notTls.port}/$file';
+
+      setUp(() async {
+        accepted = [];
+        notTls = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        notTls.listen((socket) {
+          accepted.add(socket);
+          // The connection stays open (closed in tearDown): dropping it right away would race with the client reading
+          // the reply and could surface as a plain connection reset instead of a handshake error
+          socket.add('HTTP/1.1 400 Bad Request\r\n\r\n'.codeUnits);
+        });
+      });
+
+      tearDown(() async {
+        for (final socket in accepted) {
+          socket.destroy();
+        }
+        await notTls.close();
+      });
+
+      test('switch to the next source at once instead of waiting to retry the same one', () async {
+        final statuses = <String>[];
+        final task = DownloadTask(
+          modelId: 'demo',
+          downloadUrl: brokenTlsUrl(),
+          fallbackUrls: [sources[0].url],
+          filePath: path.join(tempDir.path, 'demo.gguf'),
+          // Would make the test wait 30 s if the handshake failure were retried on the broken source
+          retryDelays: const [Duration(seconds: 30), Duration(seconds: 30)],
+        )..onStatus = statuses.add;
+
+        final stopwatch = Stopwatch()..start();
+        final result = await task.start();
+
+        expect(result.success, isTrue, reason: result.error);
+        expect(stopwatch.elapsed, lessThan(const Duration(seconds: 10)));
+        expect(accepted, hasLength(1), reason: 'the broken source must not be retried');
+        expect(sources[0].requests, 1);
+        expect(statuses.where((s) => s.startsWith('downloadRetrying')), isEmpty);
+        expect(statuses.where((s) => s.startsWith('downloadSwitchingSource')).length, 1);
+        expectDownloadedFileIs(data);
+      });
+
+      test('a failure on the only source is still retried', () async {
+        final task = DownloadTask(
+          modelId: 'demo',
+          downloadUrl: brokenTlsUrl(),
+          filePath: path.join(tempDir.path, 'demo.gguf'),
+          retryDelays: const [Duration.zero, Duration.zero],
+        );
+
+        final result = await task.start();
+
+        expect(result.success, isFalse);
+        expect(accepted, hasLength(3), reason: 'one attempt plus one per retry delay');
+        expect(result.error, startsWith('downloadFailedError'));
+      });
+
+      test('when every source fails its handshake the download fails with all sources named', () async {
+        final task = DownloadTask(
+          modelId: 'demo',
+          downloadUrl: brokenTlsUrl(),
+          fallbackUrls: [brokenTlsUrl('other.gguf')],
+          filePath: path.join(tempDir.path, 'demo.gguf'),
+          retryDelays: const [Duration(seconds: 30)],
+        );
+
+        final stopwatch = Stopwatch()..start();
+        final result = await task.start();
+
+        expect(result.success, isFalse);
+        expect(stopwatch.elapsed, lessThan(const Duration(seconds: 10)));
+        expect(accepted, hasLength(2), reason: 'each source is tried once, without waiting');
+        expect(result.error, startsWith('downloadAllSourcesFailed'));
+        expect(task.state, DownloadState.failed);
+      });
+    });
+
     test('pausing keeps the source in use; resume continues on it', () async {
       sources[0].script = (r, i) => fail(r, HttpStatus.notFound);
       // The second source stalls its first request so that the task can be paused mid-download
