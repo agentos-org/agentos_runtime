@@ -667,6 +667,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       case ModelTask.image:
       case ModelTask.video:
       case ModelTask.music:
+      case ModelTask.realtime:
         return null;
     }
   }
@@ -1382,6 +1383,7 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
       case ModelTask.image:
       case ModelTask.video:
       case ModelTask.music:
+      case ModelTask.realtime:
         return task.name;
       case ModelTask.chat:
         return vision ? 'imageTextToText' : 'textGeneration';
@@ -1396,6 +1398,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
     switch (task) {
       case ModelTask.chat:
         return vision ? const ['text', 'image'] : const ['text'];
+      case ModelTask.realtime:
+        return ['text', 'audio', if (vision) 'image'];
       case ModelTask.embedding:
       case ModelTask.image:
       case ModelTask.video:
@@ -1412,6 +1416,8 @@ class RuntimeServiceLocator implements AgentOSServiceLocator, NearbyServiceLocat
 
   static List<String> _defaultOutputs(ModelTask task) {
     switch (task) {
+      case ModelTask.realtime:
+        return const ['text', 'audio'];
       case ModelTask.chat:
         return const ['text'];
       case ModelTask.embedding:

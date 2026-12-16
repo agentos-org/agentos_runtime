@@ -36,6 +36,9 @@ class ApiConfig {
   /// VLM is marked by `capabilities.vision` and reuses the same endpoint.
   static const String modelChatPath = api.ApiConfig.modelChatPath;
 
+  /// OpenAI Realtime WebSocket task path.
+  static const String modelRealtimePath = api.ApiConfig.modelRealtimePath;
+
   /// Text embedding service path
   static const String modelEmbeddingPath = api.ApiConfig.modelEmbeddingPath;
 

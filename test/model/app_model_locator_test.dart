@@ -214,6 +214,44 @@ void main() {
       expect(app.isCustom, isFalse);
     });
 
+    test('preserves Realtime routes for persisted custom and app models', () async {
+      await ModelStore.instance.setCustomRemoteModels(const [
+        RemoteModelRecord(
+          id: 'custom-live',
+          name: 'voice-cloud',
+          task: ModelTask.realtime,
+          provider: 'qwen',
+          modelEndpoints: ['/v1/realtime'],
+          adapterSettings: '{"inputRate":16000}',
+          inputModalities: [Modality.text, Modality.audio],
+          outputModalities: [Modality.audio],
+          baseUrl: 'wss://example.test',
+        ),
+      ]);
+      await locator.addAppModel(
+        _model(id: 'app-live', task: 'realtime', stream: true),
+      );
+      expect(
+        HiveStorage.customRemoteModelsBox.get('custom-live')?.task,
+        ModelTask.realtime,
+      );
+      expect(HiveStorage.appModelsBox.get('app-live')?.task, ModelTask.realtime);
+
+      final models = await locator.getLlmModelList();
+      final custom = byId(models, 'custom-live');
+      final app = byId(models, 'app-live');
+      expect(custom.source, LlmModelSource.custom);
+      expect(app.source, LlmModelSource.app);
+      expect(custom.adapterSettings, '{"inputRate":16000}');
+      for (final model in [custom, app]) {
+        expect(model.task, 'realtime');
+        expect(model.declaredEndpoints, [CustomModelEndpoint.realtime]);
+        expect(model.agentEndpoint, isNull);
+      }
+      expect(app.inputModalities, ['text', 'audio']);
+      expect(app.outputModalities, ['text', 'audio']);
+    });
+
     test('preserves media tasks for discoverable custom and app models', () async {
       const outputByTask = {
         ModelTask.image: Modality.image,

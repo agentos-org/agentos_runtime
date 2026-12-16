@@ -35,7 +35,8 @@ enum ModelTask {
   decision('Decision', '决策', 52500),
   image('Image Generation', '图像生成', 0),
   video('Video Generation', '视频生成', 0),
-  music('Music Generation', '音乐生成', 0);
+  music('Music Generation', '音乐生成', 0),
+  realtime('Realtime', '实时', 0);
 
   final String displayName;
   final String displayNameCN;
@@ -54,11 +55,15 @@ enum ModelTask {
 
   bool get isMediaGeneration => mediaOutput != null;
 
+  bool get supportsLocalModel => !isMediaGeneration && this != realtime;
+
   /// Return the localized task name according to the current locale
   String get localizedDisplayName {
     switch (this) {
       case ModelTask.chat:
         return 'modelTaskChat'.tr;
+      case ModelTask.realtime:
+        return 'modelTaskRealtime'.tr;
       case ModelTask.embedding:
         return 'modelTaskEmbedding'.tr;
       case ModelTask.asr:

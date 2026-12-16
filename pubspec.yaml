@@ -10,7 +10,7 @@ dependencies:
   # AgentOS ecosystem
   agentos_api:
     path: ../agentos-api
-  agentos_kernel: ^0.3.0
+  agentos_kernel: ^0.3.1
   liteagent_sdk_dart: ^0.4.1
 
   # Infrastructure
