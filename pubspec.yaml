@@ -1,6 +1,6 @@
 name: agentos_runtime
-description: "AgentOS Runtime - shared service orchestration core for agentos_desktop and agentos_embedding"
-version: 0.4.1
+description: "AgentOS Runtime - shared service orchestration core for agentos_desktop and agentos"
+version: 0.4.2
 publish_to: none
 
 environment:

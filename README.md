@@ -1,7 +1,7 @@
 # AgentOS Runtime
 
 <p align="center">
-  <strong>Shared service-orchestration core for agentos_desktop and agentos_embedding</strong>
+  <strong>Shared service-orchestration core for agentos_desktop and agentos</strong>
 </p>
 
 <p align="center">
@@ -13,15 +13,15 @@
 
 ---
 
-The **runtime core package** depended on by both `agentos_desktop` and `agentos_embedding`.
+The **runtime core package** shared by `agentos_desktop` and `agentos`.
 
 It pushes the service orchestration, API Gateway, data migration, and model business logic — originally scattered across the desktop app — down into a single **platform-/UI-agnostic** library. A host only needs to implement a `RuntimeHost` interface to reuse all backend capabilities.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │                          Host                                  │
-│   agentos_desktop (Flutter)        agentos_embedding (headless) │
-│   FlutterRuntimeHost               EmbeddedRuntimeHost          │
+│   agentos_desktop (Flutter)        agentos (server)             │
+│   FlutterRuntimeHost              AgentOSRuntimeHost           │
 └───────────────────────────┬────────────────────────────────────┘
                             │ implements RuntimeHost
 ┌───────────────────────────▼────────────────────────────────────┐
@@ -45,7 +45,7 @@ It pushes the service orchestration, API Gateway, data migration, and model busi
 ## Design Goals
 
 - **Platform-agnostic**: the runtime's only awareness of host differences is `RuntimeHost` (data directory, binary search paths, asset loading, notifications). The library itself does not depend on Flutter.
-- **Write once, reuse on both ends**: the desktop (full services) and embedded (resource-constrained, headless) builds share the same service orchestration and model logic — only the runtime profile (`RuntimeProfile`) differs.
+- `agentos_desktop` and `agentos` share the same service orchestration and model logic. The two hosts use `RuntimeProfile.desktop` and `RuntimeProfile.embedded`, respectively.
 - **In-process Gateway**: hosts the AgentOS API Gateway as an in-process `shelf` server, boots `agentos-kernel`, and syncs service status, app list, and remote-model changes to the Kernel in real time.
 
 ## Installation
@@ -73,7 +73,7 @@ class MyRuntimeHost implements RuntimeHost {
   MyRuntimeHost({required this.dataDir});
 
   @override
-  final String dataDir; // data root (desktop: ApplicationSupport; embedding: config)
+  final String dataDir; // Desktop uses ApplicationSupport. agentos uses its config.
 
   @override
   List<String> get binSearchPaths => const []; // external binary search roots (by priority)
@@ -83,13 +83,13 @@ class MyRuntimeHost implements RuntimeHost {
 
   @override
   Future<String> loadAsset(String key) async {
-    // desktop → rootBundle; embedding → asset dir next to the executable
+    // Desktop uses rootBundle. agentos reads from its configured asset directory.
     return '...';
   }
 
   @override
   void notify(RuntimeNotification n) {
-    // desktop → NotificationService (UI after i18n); embedding → logs
+    // Desktop uses NotificationService. agentos uses NotifyKit and logs.
   }
 
   @override
@@ -105,8 +105,7 @@ final host = MyRuntimeHost(dataDir: '/path/to/data');
 final runtime = await AgentOSRuntime.create(
   host: host,
   config: const RuntimeConfig(gatewayPort: 8888),
-  // desktop injects an AppCatalogProvider aggregating third-party apps;
-  // embedding defaults to EmptyAppCatalog
+  // Desktop injects an AppCatalogProvider. agentos uses the default EmptyAppCatalog.
   appCatalog: const EmptyAppCatalog(),
 );
 
@@ -194,7 +193,7 @@ Local model services started on demand (`llama` / `whisper` / `tts`) are driven 
 `runtime.events` emits `RuntimeEvent`:
 
 - `bootProgress`: boot progress (for the host to display progress/logs)
-- `portConflict`: Gateway port taken (desktop shows a dialog; embedding logs/exits), carries `port`
+- `portConflict` carries `port` when the Gateway port is taken. Desktop shows a dialog. `agentos` logs the error and exits unless partial startup is enabled.
 - `notification`: passthrough notification, carries `RuntimeNotification`
 - `fatalError`: fatal error
 
@@ -203,7 +202,7 @@ Notifications (`RuntimeNotification`) use i18n keys (`titleKey` / `messageKey` /
 ## Reference Host Implementations
 
 - **Desktop**: `agentos_desktop`'s `FlutterRuntimeHost` + `DesktopAppCatalog` (data dir via `ApplicationSupport`, assets via `rootBundle`, notifications via `NotificationService`, aggregating bundled/installed third-party apps).
-- **Embedded**: `agentos_embedding`'s `EmbeddedRuntimeHost` (data dir from startup args, assets from a directory next to the executable, using `EmptyAppCatalog`); the runtime is injected and called natively by `AdminServer` without HTTP indirection.
+- `agentos` implements `AgentOSRuntimeHost`, reads its data and asset directories from configuration, and uses the default `EmptyAppCatalog`. It passes the runtime directly to `AdminServer`.
 
 ## Dependencies
 

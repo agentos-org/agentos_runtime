@@ -22,14 +22,15 @@ import 'supervisor/service_supervisor.dart';
 
 /// AgentOS Runtime facade
 ///
-/// The runtime core that agentos_desktop and agentos_embedding both depend on:
+/// Shared runtime core for `agentos_desktop` and `agentos`.
+///
 /// - data migration and storage initialization
 /// - orphan process cleanup
 /// - Kernel bootstrap and API Gateway hosting
 /// - managed service orchestration (liteagent / opentool / harness / llama / whisper / tts)
 /// - model business facade (ModelStore)
 ///
-/// Typical usage (embedding):
+/// Example usage in `agentos`.
 /// ```dart
 /// final runtime = await AgentOSRuntime.create(host: host, config: config);
 /// await runtime.start();

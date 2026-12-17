@@ -1,7 +1,8 @@
 /// AgentOS Runtime platform host abstraction
 ///
-/// The only interface through which the runtime perceives host differences. desktop implements FlutterRuntimeHost,
-/// embedding implements EmbeddedRuntimeHost.
+/// The runtime accesses host capabilities through this interface.
+/// `agentos_desktop` provides `FlutterRuntimeHost`.
+/// `agentos` provides `AgentOSRuntimeHost`.
 library;
 
 import 'runtime_events.dart';
@@ -17,7 +18,9 @@ enum RuntimeProfile {
 
 /// Platform host interface
 abstract class RuntimeHost {
-  /// Data root directory (desktop: the slimmed `com.litevar.agentos`; embedding: specified by configuration)
+  /// Data root directory.
+  /// `agentos_desktop` uses its application support directory.
+  /// `agentos` reads the directory from configuration.
   String get dataDir;
 
   /// List of root directories to look up external service binaries (in priority order, may be empty)
@@ -31,10 +34,11 @@ abstract class RuntimeHost {
   /// Read a built-in asset (such as the built-in model manifest JSON)
   ///
   /// [key] is the relative asset path, such as `assets/data/models/builtin_models.json`.
-  /// desktop goes through rootBundle, embedding goes through the asset directory next to the executable.
+  /// `agentos_desktop` uses `rootBundle`. `agentos` reads from its configured asset directory.
   Future<String> loadAsset(String key);
 
-  /// Host notification callback (desktop -> NotificationService; embedding -> log)
+  /// Host notification callback.
+  /// `agentos_desktop` uses `NotificationService`. `agentos` uses NotifyKit and logs.
   void notify(RuntimeNotification notification);
 
   /// Run profile

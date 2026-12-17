@@ -1,7 +1,7 @@
 # AgentOS Runtime
 
 <p align="center">
-  <strong>agentos_desktop 与 agentos_embedding 共用的服务编排运行时核心</strong>
+  <strong>agentos_desktop 与 agentos 共用的服务编排运行时核心</strong>
 </p>
 
 <p align="center">
@@ -13,15 +13,15 @@
 
 ---
 
-`agentos_desktop` 与 `agentos_embedding` 共同依赖的**运行时核心包**。
+`agentos_desktop` 与 `agentos` 共用的**运行时核心包**。
 
 它把原本散落在桌面端的服务编排、API Gateway、数据迁移、模型业务等能力下沉为一个**与平台/UI 无关**的库，宿主只需实现一个 `RuntimeHost` 接口即可复用全部后端能力。
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │                        宿主 (Host)                              │
-│   agentos_desktop (Flutter)        agentos_embedding (headless) │
-│   FlutterRuntimeHost               EmbeddedRuntimeHost          │
+│   agentos_desktop (Flutter)        agentos (server)             │
+│   FlutterRuntimeHost              AgentOSRuntimeHost           │
 └───────────────────────────┬────────────────────────────────────┘
                             │ 实现 RuntimeHost 接口
 ┌───────────────────────────▼────────────────────────────────────┐
@@ -45,7 +45,7 @@
 ## 设计目标
 
 - **平台无关**：runtime 唯一感知宿主差异的入口是 `RuntimeHost`（数据目录、二进制查找路径、资产读取、通知）。库本身不依赖 Flutter。
-- **一处实现，两端复用**：桌面端（全量服务）与嵌入式（资源受限、无头）共用同一套服务编排与模型逻辑，仅运行档位（`RuntimeProfile`）不同。
+- `agentos_desktop` 与 `agentos` 共用同一套服务编排和模型逻辑，分别使用 `RuntimeProfile.desktop` 和 `RuntimeProfile.embedded`。
 - **进程内 Gateway**：以 in-process `shelf` server 托管 AgentOS API Gateway，并引导 `agentos-kernel`，把服务状态、应用列表、远端模型变更实时同步给 Kernel。
 
 ## 安装
@@ -73,7 +73,7 @@ class MyRuntimeHost implements RuntimeHost {
   MyRuntimeHost({required this.dataDir});
 
   @override
-  final String dataDir; // 数据根目录（desktop: ApplicationSupport；embedding: 配置项）
+  final String dataDir; // 桌面端使用 ApplicationSupport，agentos 从配置读取。
 
   @override
   List<String> get binSearchPaths => const []; // 外部服务二进制查找根目录（按优先级）
@@ -83,13 +83,13 @@ class MyRuntimeHost implements RuntimeHost {
 
   @override
   Future<String> loadAsset(String key) async {
-    // desktop 走 rootBundle；embedding 走可执行文件旁的资产目录
+    // 桌面端使用 rootBundle，agentos 从配置中的资产目录读取。
     return '...';
   }
 
   @override
   void notify(RuntimeNotification n) {
-    // desktop → NotificationService（i18n 后弹 UI）；embedding → 日志
+    // 桌面端使用 NotificationService，agentos 使用 NotifyKit 并记录日志。
   }
 
   @override
@@ -105,7 +105,7 @@ final host = MyRuntimeHost(dataDir: '/path/to/data');
 final runtime = await AgentOSRuntime.create(
   host: host,
   config: const RuntimeConfig(gatewayPort: 8888),
-  // desktop 注入聚合第三方应用的 AppCatalogProvider；embedding 默认 EmptyAppCatalog
+  // 桌面端注入 AppCatalogProvider，agentos 使用默认的 EmptyAppCatalog。
   appCatalog: const EmptyAppCatalog(),
 );
 
@@ -209,7 +209,7 @@ Harness 引擎是宿主级共享状态。所有 App 均可查询当前引擎；�
 `runtime.events` 推送 `RuntimeEvent`：
 
 - `bootProgress`：启动进度（用于宿主展示进度/日志）
-- `portConflict`：Gateway 端口被占用（desktop 弹窗，embedding 记录日志/退出），携带 `port`
+- Gateway 端口被占用时，`portConflict` 携带 `port`。桌面端弹窗提示，`agentos` 记录错误，并在未启用部分启动模式时退出。
 - `notification`：通知透传，携带 `RuntimeNotification`
 - `fatalError`：致命错误
 
@@ -218,7 +218,7 @@ Harness 引擎是宿主级共享状态。所有 App 均可查询当前引擎；�
 ## 宿主实现参考
 
 - **桌面端**：`agentos_desktop` 的 `FlutterRuntimeHost` + `DesktopAppCatalog`（数据目录走 `ApplicationSupport`，资产走 `rootBundle`，通知走 `NotificationService`，聚合内置/已安装第三方应用）。
-- **嵌入式**：`agentos_embedding` 的 `EmbeddedRuntimeHost`（数据目录由启动参数指定，资产走可执行文件旁目录，使用 `EmptyAppCatalog`），runtime 由 `AdminServer` 原生注入调用，不经 HTTP 中转。
+- `agentos` 实现了 `AgentOSRuntimeHost`，从配置读取数据目录和资产目录，使用默认的 `EmptyAppCatalog`，并将 runtime 直接传给 `AdminServer`。
 
 ## 依赖
 

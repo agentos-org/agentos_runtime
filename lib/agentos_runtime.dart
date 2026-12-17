@@ -1,6 +1,6 @@
 /// AgentOS Runtime
 ///
-/// Core runtime package shared by agentos_desktop and agentos_embedding.
+/// Core runtime package shared by `agentos_desktop` and `agentos`.
 library;
 
 // Facade and configuration
